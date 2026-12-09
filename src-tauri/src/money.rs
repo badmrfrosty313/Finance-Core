@@ -1,8 +1,9 @@
 //! Exact monetary arithmetic.
 //!
 //! Policy (see DECISIONS.md, ADR-004):
-//! * A [`Money`] value is an `i64` count of the currency's minor units (cents for
-//!   USD) plus its [`Currency`]. Binary floating point is never used.
+//! * A [`Money`] value is an `i128` count of the currency's minor units (cents for
+//!   USD) plus its [`Currency`]. Binary floating point is never used. Stored
+//!   amounts are `i64` with a ledger ceiling; totals use the full 128 bits.
 //! * Addition, subtraction and negation are checked; overflow is an error, never a wrap.
 //! * Values in different currencies are never combined: every binary operation
 //!   returns [`MoneyError::CurrencyMismatch`] instead.
@@ -118,21 +119,36 @@ impl RoundingPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Money {
-    minor: i64,
+    /// Signed count of minor units. 128 bits so that totals across any
+    /// realistic number of stored amounts cannot overflow; individual stored
+    /// amounts are still `i64` in SQLite and are converted with a check.
+    minor: i128,
     currency: Currency,
 }
 
 impl Money {
     pub fn from_minor(minor: i64, currency: Currency) -> Money {
+        Money {
+            minor: i128::from(minor),
+            currency,
+        }
+    }
+
+    pub fn from_minor_i128(minor: i128, currency: Currency) -> Money {
         Money { minor, currency }
     }
 
     pub fn zero(currency: Currency) -> Money {
-        Money::from_minor(0, currency)
+        Money { minor: 0, currency }
     }
 
-    pub fn minor(&self) -> i64 {
+    pub fn minor(&self) -> i128 {
         self.minor
+    }
+
+    /// The amount as the `i64` stored in SQLite; an error if it does not fit.
+    pub fn to_storage_minor(&self) -> Result<i64, MoneyError> {
+        i64::try_from(self.minor).map_err(|_| MoneyError::Overflow)
     }
 
     pub fn currency(&self) -> Currency {
@@ -151,7 +167,7 @@ impl Money {
         self.minor > 0
     }
 
-    /// Parse a plain decimal string such as `"-1234.5"` exactly.
+    /// Parse a plain decimal string in major units, e.g. `"-1234.50"`.
     ///
     /// Accepted: optional leading `-`, ASCII digits, optional `.` and digits.
     /// Rejected: grouping separators, currency symbols, exponents, whitespace,
@@ -207,14 +223,16 @@ impl Money {
         let minor = value
             .checked_mul(factor)
             .ok_or(MoneyError::Overflow)?
-            .to_i64()
+            .to_i128()
             .ok_or(MoneyError::Overflow)?;
         Ok(Money { minor, currency })
     }
 
     /// Exact decimal value with the currency's scale (e.g. 1050 USD minor -> 10.50).
-    pub fn to_decimal(&self) -> Decimal {
-        Decimal::new(self.minor, self.currency.minor_units)
+    /// Fails only for magnitudes beyond `Decimal`'s 96-bit range.
+    pub fn to_decimal(&self) -> Result<Decimal, MoneyError> {
+        Decimal::try_from_i128_with_scale(self.minor, self.currency.minor_units)
+            .map_err(|_| MoneyError::Overflow)
     }
 
     fn same_currency(&self, other: &Money) -> Result<(), MoneyError> {
@@ -259,7 +277,7 @@ impl Money {
     /// Multiply by an exact decimal factor (e.g. a 24% benefit rate) and round.
     pub fn mul_decimal(self, factor: Decimal, policy: RoundingPolicy) -> Result<Money, MoneyError> {
         let product = self
-            .to_decimal()
+            .to_decimal()?
             .checked_mul(factor)
             .ok_or(MoneyError::Overflow)?;
         Money::from_decimal_rounded(product, self.currency, policy)
@@ -282,9 +300,8 @@ impl Money {
         if total_weight == 0 {
             return Err(MoneyError::InvalidWeights);
         }
-        let amount = i128::from(self.minor);
-        let magnitude = amount.unsigned_abs();
-        let sign: i128 = if amount < 0 { -1 } else { 1 };
+        let magnitude = self.minor.unsigned_abs();
+        let negative = self.minor < 0;
         let mut parts: Vec<u128> = Vec::with_capacity(weights.len());
         let mut remainders: Vec<(usize, u128)> = Vec::with_capacity(weights.len());
         for (index, weight) in weights.iter().enumerate() {
@@ -294,8 +311,13 @@ impl Money {
             parts.push(product / total_weight);
             remainders.push((index, product % total_weight));
         }
-        let allocated: u128 = parts.iter().sum();
-        let mut leftover = magnitude - allocated;
+        let allocated = parts
+            .iter()
+            .try_fold(0_u128, |acc, p| acc.checked_add(*p))
+            .ok_or(MoneyError::Overflow)?;
+        let mut leftover = magnitude
+            .checked_sub(allocated)
+            .ok_or(MoneyError::Overflow)?;
         remainders.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (index, _) in remainders {
             if leftover == 0 {
@@ -309,17 +331,33 @@ impl Money {
         parts
             .into_iter()
             .map(|part| {
-                let signed = i128::try_from(part).map_err(|_| MoneyError::Overflow)? * sign;
-                let minor = i64::try_from(signed).map_err(|_| MoneyError::Overflow)?;
-                Ok(Money::from_minor(minor, self.currency))
+                // A part never exceeds the original magnitude, so it fits back
+                // into i128 with the original sign (including i128::MIN).
+                let minor = if negative {
+                    0_i128
+                        .checked_sub_unsigned(part)
+                        .ok_or(MoneyError::Overflow)?
+                } else {
+                    i128::try_from(part).map_err(|_| MoneyError::Overflow)?
+                };
+                Ok(Money::from_minor_i128(minor, self.currency))
             })
             .collect()
     }
 }
 
+/// Formats from the integer directly, so any magnitude prints exactly.
 impl fmt::Display for Money {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.to_decimal())
+        let sign = if self.minor < 0 { "-" } else { "" };
+        let magnitude = self.minor.unsigned_abs();
+        let places = self.currency.minor_units;
+        if places == 0 {
+            return write!(f, "{sign}{magnitude}");
+        }
+        let unit = 10_u128.pow(places);
+        let width = usize::try_from(places).unwrap_or(0);
+        write!(f, "{sign}{}.{:0width$}", magnitude / unit, magnitude % unit)
     }
 }
 
@@ -338,7 +376,8 @@ impl Serialize for Money {
     }
 }
 
-/// `numerator / denominator * 100`, rounded to `decimal_places`.
+/// `numerator * 100 / denominator`, rounded to `decimal_places`.
+/// Multiplying before dividing keeps a single rounding step.
 /// Returns `Ok(None)` when the denominator is zero (a percentage is undefined).
 pub fn percent_of(
     numerator: Money,
@@ -350,15 +389,17 @@ pub fn percent_of(
     if denominator.is_zero() {
         return Ok(None);
     }
-    let ratio = Decimal::from(numerator.minor)
-        .checked_div(Decimal::from(denominator.minor))
-        .ok_or(MoneyError::DivisionByZero)?;
-    let percent = ratio
+    let to_decimal =
+        |v: i128| Decimal::try_from_i128_with_scale(v, 0).map_err(|_| MoneyError::Overflow);
+    let percent = to_decimal(numerator.minor)?
         .checked_mul(Decimal::ONE_HUNDRED)
-        .ok_or(MoneyError::Overflow)?;
-    Ok(Some(
-        percent.round_dp_with_strategy(decimal_places, policy.strategy()),
-    ))
+        .ok_or(MoneyError::Overflow)?
+        .checked_div(to_decimal(denominator.minor)?)
+        .ok_or(MoneyError::DivisionByZero)?;
+    let mut rounded = percent.round_dp_with_strategy(decimal_places, policy.strategy());
+    // Always show exactly `decimal_places` digits (10 -> "10.0").
+    rounded.rescale(decimal_places);
+    Ok(Some(rounded))
 }
 
 /// Parse a decimal factor such as `"0.24"` from trusted, compile-time inputs.
@@ -459,21 +500,34 @@ mod tests {
     fn large_values_and_overflow() {
         let max = Money::from_minor(i64::MAX, Currency::USD);
         assert_eq!(max.to_string(), "92233720368547758.07");
+        // Totals beyond i64 are exact, not errors.
+        let beyond = max
+            .checked_add(Money::from_minor(1, Currency::USD))
+            .unwrap();
+        assert_eq!(beyond.to_string(), "92233720368547758.08");
+        // The 128-bit limits still overflow into an error, never a wrap.
+        let top = Money::from_minor_i128(i128::MAX, Currency::USD);
         assert_eq!(
-            max.checked_add(Money::from_minor(1, Currency::USD)),
+            top.checked_add(Money::from_minor(1, Currency::USD)),
             Err(MoneyError::Overflow)
         );
-        let min = Money::from_minor(i64::MIN, Currency::USD);
-        assert_eq!(min.checked_neg(), Err(MoneyError::Overflow));
+        let bottom = Money::from_minor_i128(i128::MIN, Currency::USD);
+        assert_eq!(bottom.checked_neg(), Err(MoneyError::Overflow));
+        assert_eq!(bottom.checked_abs(), Err(MoneyError::Overflow));
         assert_eq!(
-            min.checked_sub(Money::from_minor(1, Currency::USD)),
+            bottom.checked_sub(Money::from_minor(1, Currency::USD)),
             Err(MoneyError::Overflow)
+        );
+        assert_eq!(top.to_string(), "1701411834604692317316873037158841057.27");
+        assert_eq!(
+            bottom.to_string(),
+            "-1701411834604692317316873037158841057.28"
         );
         assert_eq!(usd("92233720368547758.07"), max);
-        assert_eq!(
-            Money::parse("92233720368547758.08", Currency::USD),
-            Err(MoneyError::Overflow)
-        );
+        // Parsing is no longer limited to i64; storage conversion is checked.
+        let past_i64 = usd("92233720368547758.08");
+        assert_eq!(past_i64.to_storage_minor(), Err(MoneyError::Overflow));
+        assert_eq!(max.to_storage_minor(), Ok(i64::MAX));
         // One trillion dollars round-trips exactly.
         let trillion = usd("1000000000000.00");
         assert_eq!(trillion.minor(), 100_000_000_000_000);
@@ -526,7 +580,10 @@ mod tests {
         let big = Money::from_minor(i64::MAX, Currency::USD)
             .allocate(&[1, 2])
             .unwrap();
-        assert_eq!(Money::sum(Currency::USD, big).unwrap().minor(), i64::MAX);
+        assert_eq!(
+            Money::sum(Currency::USD, big).unwrap().minor(),
+            i128::from(i64::MAX)
+        );
     }
 
     #[test]

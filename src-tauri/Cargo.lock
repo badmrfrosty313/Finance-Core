@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "financecore"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rusqlite",
  "rust_decimal",

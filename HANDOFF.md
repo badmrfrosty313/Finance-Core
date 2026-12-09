@@ -1,8 +1,9 @@
-# HANDOFF — Sprint 001: Foundation
+# HANDOFF — Sprint 001: Foundation, with Sprint 001.1: Financial integrity hardening
 
 - **Date:** 2026-12-09
 - **Author:** Claude (implementation)
-- **Next reader:** Gemini (independent review), then ChatGPT (architecture) and Kyle (product owner)
+- **Next reader:** ChatGPT (final review) and Kyle (product owner). Gemini is no longer a reviewer.
+- **Version:** 0.1.1. Sprint 001.1 is summarized in §11; sections 1–10 describe Sprint 001 and were updated only where Sprint 001.1 changed the facts.
 - **Branch:** `sprint/001-foundation`, based on `main` at `365e65e` (Initial commit). Remote `origin` = `https://github.com/badmrfrosty313/Finance-Core.git`, unchanged.
 
 ## 1. Summary
@@ -50,7 +51,9 @@ Runtime (Rust): `tauri` 2.13, `serde` 1.0, `serde_json` 1.0, `rusqlite` 0.43 (`b
 Dev (frontend): `@tauri-apps/cli`, `vite` 8.4, `@vitejs/plugin-react` 6.3, `typescript` 6.0.3, `vitest` 5.1, `jsdom` 31, `@testing-library/{react,dom,jest-dom,user-event}`, `eslint` 10, `@eslint/js`, `typescript-eslint` 8.75, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`, `globals`, `prettier` 3.10, `@types/{react,react-dom,node}`.
 All versions are pinned exactly in `package.json`.
 
-## 5. Test results (executed 2026-12-09)
+## 5. Test results (Sprint 001, executed 2026-12-09)
+
+Superseded by the Sprint 001.1 run in §11 and VALIDATION.md.
 
 | Check | Result |
 | --- | --- |
@@ -70,24 +73,23 @@ All versions are pinned exactly in `package.json`.
 
 1. **Database not encrypted** at rest; backups (`*.pre-v*.bak`) sit beside it, also unencrypted.
 2. **No authentication or roles.** Audit actor is always `local-user` (or `system`). No segregation of duties.
-3. Audit immutability relies on triggers; no hash chaining. Someone with file access can alter data.
+3. Integrity and audit immutability rely on triggers; no hash chaining. Someone with file access can drop triggers and alter data, and any writer can insert a forged audit event.
 4. **File import not implemented.** Provenance tables exist but are unused.
-5. No journal-entry browser, no manual entry UI, no reversing-entry UI, no period close UI (closing is enforced by the schema, but nothing in the app closes periods).
+5. No journal-entry browser, no manual entry UI, no reversing-entry UI, no period close/lock or budget adopt UI (Rust APIs `periods::{close, reopen, lock}` and `budget::{adopt, archive}` exist and are tested).
 6. Multi-currency is rejected, not supported. Only seven currencies are recognized.
 7. No way to delete demo data from the UI. (Organizations cannot be deleted at all yet; audit events reference them.)
 8. CSP permits `style-src 'unsafe-inline'` for bar widths.
-9. Release builds are unsigned; MSI/NSIS packaging not exercised.
+9. Release builds are unsigned. NSIS install/uninstall was exercised in Sprint 001.1; a per-machine MSI install was not (administrator rights).
 10. The frontend tests mock the backend; there is no automated end-to-end test of the packaged app.
 11. Audit trail records one event per posted demo entry (352 events after loading demo data: 350 postings + 2 organization loads). The Audit view shows the latest 500 with an action filter; no pagination.
-12. CI has not run yet; action versions (`actions/checkout@v4`, `setup-node@v4`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`) were not re-verified against the latest releases.
+12. CI passed on PR #1 for Sprint 001; action versions (`actions/checkout@v4`, `setup-node@v4`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`) were not re-verified against the latest releases.
 13. Session note: the work was done in a fresh clone because the user's local clone must stay untouched until they pull. Windows path-length limits mattered: clone into a short path if `git clone` fails with "Filename too long", or enable `core.longpaths`.
 
 ## 7. Outstanding tasks
 
-- Push `sprint/001-foundation` and open a PR (awaiting product owner).
-- Confirm CI passes on GitHub.
+- PR #1 is open; ChatGPT final review of Sprint 001.1. Do not merge until the product owner approves.
 - Choose a license.
-- Exercise `npm run app:build` and decide on code signing.
+- Decide on code signing.
 - Everything in ROADMAP.md Sprint 002 onward.
 
 ## 8. Recommended next task (Sprint 002)
@@ -101,7 +103,7 @@ All versions are pinned exactly in `package.json`.
 5. Journal entry list and detail views showing lineage to source rows.
 6. Synthetic fixture files under `src-tauri/tests/fixtures/`; integration tests for rejection paths.
 
-## 9. Guidance for the reviewer (Gemini)
+## 9. Guidance for the reviewer
 
 Please verify independently rather than trusting this file:
 
@@ -116,4 +118,45 @@ Record findings below.
 
 ## 10. Review findings
 
-_None yet._
+Sprint 001 adversarial review (Claude, 2026-12-09), corroborated by ChatGPT: ten findings F1–F10, plus two from ChatGPT (strict Gregorian dates; unassigned activity in breakdowns). All twelve are resolved in Sprint 001.1; see §11.
+
+## 11. Sprint 001.1 — financial integrity hardening (0.1.1)
+
+Authorized by the product owner after the review in §10: "You have approval to make the necessary accounting integrity, security, and architectural corrections." Decisions: ADR-012 to ADR-017. Evidence: VALIDATION.md "Sprint 001.1 run".
+
+### Resolution by finding
+
+| # | Finding | Resolution | Regression tests |
+| --- | --- | --- | --- |
+| F1 | `INSERT OR REPLACE` / `UPDATE OR REPLACE` deleted posted rows, audit events and source rows without firing delete triggers | Insert guards on every protected table refuse an existing id or natural key, so REPLACE never reaches its delete step; update guards keep ids and ownership fixed; `recursive_triggers` on for FinanceCore connections | `f1_*` (5) |
+| F2 | Base currency, account type/cash flag, codes, fund restriction, period dates and period status could change after posting | Frozen once used (update guards). Period lifecycle open → closed → locked, reopen only with a reason, every transition attributed (`status_changed_at/by/reason`) and audited by trigger; no close while drafts exist; periods cannot overlap | `f2_*` (4) |
+| F3 | No amount ceiling; sums could overflow `i64` | ±10^15 minor units per journal/budget line (Rust and triggers); `Money` is `i128` in memory; dashboard sums split into two exact SQL sums recombined in `i128` (tested past 2^63) | `f3_*` (3) |
+| F4 | Writes and their audit records were separate (ledger, settings, migrations) | Posting, period/budget transitions and draft deletion audited by triggers in the same statement; settings and migrations in the same transaction; ledger APIs require `&Transaction` | `f4_*` (2), with injected audit failures |
+| F5 | Entry numbers from `count + 1` could collide after a draft deletion | Forward-only `journal_entry_sequences` per organization, seeded on upgrade from existing numbers | `f5_*` |
+| F6 | Budget currency checked on insert only; budget lines could use another year's period; adopted budgets editable | Currency and ceiling on insert and update; period must be in the version's fiscal year; versions draft → adopted → archived, lines editable only while draft | `f6_budget_rules` |
+| F7 | Source rows and import records could be deleted | Imported files, batches and source rows undeletable and unreplaceable; batch lifecycle enforced; imported/normalized entries must name their batch, line source rows must belong to it | `f7_*` |
+| F8 | Reversals were not checked | A reversal must reference a posted entry of the same organization, mirror its lines exactly (debits ↔ credits), and an entry can be reversed once (unique index) | `f8_*` |
+| F9 | Backups unverified, names could collide, partial upgrades possible, startup failure crashed the app | One transaction for all pending migrations and their audit event; preflight refuses data violating new rules; backup verified (integrity, foreign keys, version, row counts) and named with ms + suffix; startup errors shown in the window with the backup path; upgrade tested from a real v0.1.0 database | `f9_*` (4), `db.rs` unit tests |
+| F10 | Ids above 2^53 lose precision in JavaScript; failed settings saves were silent | Database and commands refuse ids ≥ 2^53 − 1; frontend `parseId` never rounds; failed saves restore the previous value and show a dismissible alert | `f10_*`, `ids.test.ts`, `App.test.tsx` |
+| C1 | (ChatGPT) Strict Gregorian date validation | `calendar.rs` (leap years, month lengths, 1900–9999) in Rust; `date(x) IS x` plus year floor in triggers | `gregorian_dates_are_enforced_by_api_and_database` |
+| C2 | (ChatGPT) Department and fund reports omitted unassigned activity | "Unassigned" rows; `dashboard::reconcile` returns an `integrity` error unless departments, funds, accounts and trend sum exactly to totals | `department_and_fund_breakdowns_include_unassigned_activity_and_reconcile`, `DashboardView.test.tsx` |
+| V1 | (found while verifying) Organization isolation relied on `PRAGMA foreign_keys`; a writer with it off could attach org B's line to org A's account, or delete referenced rows | Same-organization triggers on entries, lines, budget lines, import rows/batches and projects; delete guards on referenced rows | `isolation_holds_for_a_writer_with_foreign_keys_off` |
+
+Also: Dependabot (npm, cargo, GitHub Actions; weekly) and a dependency-audit workflow (`npm audit --audit-level=moderate`, `cargo audit`) on every PR and weekly; Dependabot security alerts enabled on the repository (API returned 204). The synthetic v0.1.0 fixture is committed through a single `.gitignore` exception.
+
+### Results (executed 2026-12-09)
+
+Frontend: format, lint, typecheck pass; 27 tests in 5 files pass. Rust: fmt and clippy `-D warnings` pass; 70 tests pass (26 unit, 26 regression, 18 integration). The 21 original review attacks were re-run with protections off: all blocked. `npm audit` 0, `cargo audit` 0 vulnerabilities (1 unmaintained warning). Installers built; NSIS silent install, upgrade of a v0.1.0 database, relaunch persistence, fresh database and silent uninstall all passed; MSI administrative extract passed. Full detail and caveats in VALIDATION.md.
+
+### Remaining limitations (for the final review)
+
+1. **No tamper evidence.** Anyone who can open the file can drop triggers and change anything; audit events can be inserted (forged) by any writer. A hash chain or signed log is not implemented.
+2. Database and backups are not encrypted.
+3. Draft deletion is audited with actor `system`; import batch transitions are not audited (no importer yet).
+4. Period, budget and reversal operations have Rust APIs but no UI.
+5. Line ceiling of 10^15 minor units is a product limit; larger amounts must be split.
+6. Ledger currency is single-currency per organization; multi-currency is rejected, not supported.
+7. The migration checksum detects accidental edits, not malicious ones.
+8. Installers are unsigned; the per-machine MSI install was not exercised; the install test ran inside the Claude desktop app's packaged environment (see VALIDATION.md caveat).
+9. No license file has been chosen.
+10. `cargo audit` reports `chrono` as unmaintained (transitive through Tauri; no fix available upstream yet).

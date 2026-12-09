@@ -65,11 +65,11 @@ app_settings, schema_migrations (application level)
 
 ### Organization isolation
 
-Every organization-scoped table has `organization_id` and `UNIQUE (organization_id, id)`. Children reference parents with **composite** foreign keys, e.g. `FOREIGN KEY (organization_id, account_id) REFERENCES accounts (organization_id, id)`. The database therefore rejects a journal line in organization B that points at organization A's account, entry, fund, department, project, vendor, or source row. All queries filter by `organization_id`, and commands verify that a requested period belongs to the requested organization.
+Every organization-scoped table has `organization_id` and `UNIQUE (organization_id, id)`. Children reference parents with **composite** foreign keys, e.g. `FOREIGN KEY (organization_id, account_id) REFERENCES accounts (organization_id, id)`. The database therefore rejects a journal line in organization B that points at organization A's account, entry, fund, department, project, vendor, or source row. Because foreign keys are enforced only on connections that enable them, migration 0003 adds triggers that enforce the same isolation, and refuse deleting referenced rows, for any connection. All queries filter by `organization_id`, and commands verify that a requested period belongs to the requested organization.
 
 ### Money storage
 
-`*_minor INTEGER` columns hold minor units (cents) with a `currency_code`. Journal lines use non-negative `debit_minor`/`credit_minor` with a CHECK that exactly one is positive. Budget lines hold a signed amount in the account's normal-balance direction. SQLite `sum()` over integers is exact and raises on overflow; `total()` (floating point) is never used for money, and differences of sums are taken in checked Rust arithmetic because SQLite's `-` operator converts overflow to a float.
+`*_minor INTEGER` columns hold minor units (cents) with a `currency_code`. Each journal or budget line is limited to ±10^15 minor units. `Money` holds `i128` in memory and is narrowed to `i64` only for storage. Dashboard sums are computed as two exact SQL sums (`x / 10^9`, `x % 10^9`) recombined in `i128`, so totals cannot overflow (ADR-013). Journal lines use non-negative `debit_minor`/`credit_minor` with a CHECK that exactly one is positive. Budget lines hold a signed amount in the account's normal-balance direction. SQLite `sum()` over integers is exact and raises on overflow; `total()` (floating point) is never used for money, and differences of sums are taken in checked Rust arithmetic because SQLite's `-` operator converts overflow to a float.
 
 ### Record provenance
 
@@ -78,7 +78,7 @@ Every organization-scoped table has `organization_id` and `UNIQUE (organization_
 - `source_rows`: the original row as JSON, with hash and validation result. Original content is immutable (trigger).
 - `journal_entries.origin` is one of `manual`, `imported`, `normalized`, `derived`, `synthetic`; `journal_lines.source_row_id` links a line to the row it came from.
 
-Sprint 001 creates no import records; the import pipeline is planned.
+Imported files, import batches and source rows cannot be deleted or replaced; batch status moves pending → validated → committed or rejected, and an imported or normalized entry must name its batch, whose source rows its lines may reference. Sprint 001 creates no import records; the import pipeline is planned.
 
 ### Integrity rules enforced by the database
 
@@ -95,18 +95,32 @@ Sprint 001 creates no import records; the import pipeline is planned.
 | Source rows keep original content | `trg_source_rows_raw_immutable` |
 | Audit events are append-only | `trg_audit_events_no_update`, `..._no_delete` |
 | Normal balance matches account type; only assets can be cash | CHECKs on `accounts` |
+| **Migration 0003 (Sprint 001.1)** | |
+| No row of a protected table can be replaced (`INSERT/UPDATE OR REPLACE`) | `trg_*_insert_guard`; `recursive_triggers` on |
+| Ids stay below 2^53 − 1 (exact in JavaScript) | insert guards |
+| Base currency, account classification and cash flag, codes, fund restriction and period dates are fixed once used | `trg_*_update_guard` |
+| Line and budget amounts ≤ 10^15 minor units; currency = base currency on insert and update | `trg_journal_lines_*`, `trg_budget_lines_*` |
+| Strict calendar dates, years 1900–9999; periods do not overlap | period and entry insert rules |
+| Period lifecycle open → closed → locked, reopen with reason, attributed and audited; no close while drafts exist | `trg_fiscal_periods_*` |
+| Budget lifecycle draft → adopted → archived, attributed and audited; lines change only while draft; line period in the version's fiscal year | `trg_budget_*` |
+| Posting and draft deletion write their audit event in the same statement | `trg_journal_entries_posted_audit`, `..._draft_delete_audit` |
+| Entry numbers never reused | `journal_entry_sequences` (forward-only) |
+| A reversal mirrors a posted entry exactly; one reversal per entry | `trg_journal_entries_post_reversal_checks`, unique index |
+| Import provenance permanent | `trg_imported_files_*`, `trg_import_batches_*`, `trg_source_rows_*` |
+| Organization isolation and delete protection without `foreign_keys` | `trg_*_same_org_*`, `trg_*_delete_guard` |
 
 The Rust `ledger` module checks the same rules first to give clear errors.
 
 ### Migrations
 
-SQL files are embedded with `include_str!` and listed in `db::MIGRATIONS`. Each is applied in its own transaction and recorded in `schema_migrations` with an FNV-1a checksum (CR characters ignored, so checkouts with CRLF line endings verify identically). On startup FinanceCore refuses to run if the database has a migration it does not know (newer version) or an applied migration whose SQL changed. Before upgrading an existing database it writes `financecore.sqlite3.pre-v{N}-{unix time}.bak` next to it. **Never edit an applied migration; add a new one.**
+SQL files are embedded with `include_str!` and listed in `db::MIGRATIONS`. All pending migrations, and the `database.migrated` audit event, are applied in **one** transaction; each is recorded in `schema_migrations` with an FNV-1a checksum (CR characters ignored, so checkouts with CRLF line endings verify identically). On startup FinanceCore refuses to run if the database has a migration it does not know (newer version) or an applied migration whose SQL changed. Before upgrading an existing database it writes `financecore.sqlite3.pre-v{N}-{unix ms}[-k].bak` next to it and verifies the copy (integrity check, foreign-key check, schema version, row counts). Migration 0003 starts with a preflight that aborts the upgrade if existing data violates its rules. If anything fails, the database is unchanged and the window shows the error and the backup path. **Never edit an applied migration; add a new one.**
 
 ## Financial calculation conventions
 
 - Revenue = credits − debits on revenue accounts; expense = debits − credits on expense accounts.
 - Favorable variance is positive: revenue above budget, expenses below budget. Change in net assets is treated like revenue.
 - Variance percent = favorable variance ÷ |budget| × 100, rounded half away from zero to one place; shown as "n/a" when the budget is zero.
+- Department and fund breakdowns include an "Unassigned" row for activity without a department or fund. The backend checks that departments, funds, accounts and the monthly trend each reconcile exactly to the organization totals and returns an `integrity` error instead of figures if they do not.
 - Year to date = fiscal periods 1 through the selected period of the selected fiscal year. Cash and the trial balance include all posted entries dated on or before the period end.
 - Display rounding to whole currency units happens only in the frontend formatter, on strings, half away from zero. Stored and transmitted values are exact.
 
@@ -125,15 +139,19 @@ Implemented:
 - No network code. No telemetry, analytics, auto-update, or external AI calls. No API keys.
 - Tauri: commands are deny-by-default through an app manifest (`build.rs`); the only capability grants the nine FinanceCore commands to the `main` window. No filesystem, shell, HTTP, dialog, or other plugins are installed. Content Security Policy restricts scripts to the bundled app and network connections to Tauri IPC. `freezePrototype` is enabled.
 - All SQL is parameterized. The only formatted SQL fragments are column names chosen from fixed `match` arms in `dashboard.rs`.
-- Command inputs are validated (positive ids, clamped limits, bounded strings, allow-listed settings with validators).
+- Command inputs are validated (positive ids below 2^53 − 1, clamped limits, bounded strings, allow-listed settings with validators). The frontend parses ids with `lib/ids.ts` and never rounds.
+- A startup failure is held in `AppState` and returned by every command, so the window explains it instead of the process exiting.
 - `.gitignore` blocks databases, backups, spreadsheets, `.env` files, keys, and CSVs outside `fixtures/`.
 
 Known limitations (not yet addressed):
 
 - **The SQLite database and its backups are not encrypted.** Anyone with access to the Windows user profile can read them.
 - No user accounts, authentication, roles, or segregation of duties. The audit actor is the fixed string `local-user`.
-- Audit-trail immutability is enforced by triggers, which a person with direct file access could drop. There is no cryptographic tamper evidence (e.g., hash chaining).
+- Integrity rules and audit immutability are enforced by triggers, which a person with direct file access could drop (and then change anything). There is no cryptographic tamper evidence (e.g., hash chaining).
+- Audit events can still be **inserted** by any writer, so a forged event cannot be told from a real one.
+- Draft deletion is audited with actor `system` (a DELETE carries no actor). Import batch status changes are not audited yet (no writer exists).
+- Period close/reopen/lock and budget adopt/archive exist as Rust APIs only; there is no UI for them.
 - `style-src 'unsafe-inline'` is allowed in the CSP so React can set bar widths through the `style` attribute.
 - The single `Mutex<Connection>` serializes all commands; adequate for one user, not tuned for heavy workloads.
-- Release builds are unsigned; Windows SmartScreen will warn.
+- Release builds are unsigned; Windows SmartScreen will warn. The MSI installs per machine and needs administrator rights; the NSIS installer installs per user.
 - Multi-currency is rejected rather than supported.

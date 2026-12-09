@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DashboardView } from "./DashboardView";
-import { dashboard, mockApi } from "../test/fixtures";
+import { dashboard, mockApi, usd, variance } from "../test/fixtures";
 
 describe("DashboardView", () => {
   it("renders calculated figures returned by the backend", async () => {
@@ -30,6 +30,48 @@ describe("DashboardView", () => {
     expect(screen.getByRole("region", { name: "Departments" })).toHaveTextContent("Administration & Finance");
     expect(screen.getByText("($2,000)")).toBeInTheDocument();
     expect(getDashboard).toHaveBeenCalledWith(1, 11);
+  });
+
+  it("shows unassigned activity as its own row in department and fund tables", async () => {
+    const withUnassigned = {
+      ...dashboard,
+      departments: [
+        ...dashboard.departments,
+        {
+          code: null,
+          name: "Unassigned",
+          revenue: variance("4000.00", "0.00", "4000.00", null),
+          expenses: variance("1500.00", "0.00", "-1500.00", null),
+        },
+      ],
+      funds: [
+        ...dashboard.funds,
+        {
+          code: null,
+          name: "Unassigned",
+          restriction: null,
+          revenue: usd("4000.00"),
+          expenses: usd("1500.00"),
+          net: usd("2500.00"),
+        },
+      ],
+    };
+    render(
+      <DashboardView
+        api={mockApi({ getDashboard: vi.fn().mockResolvedValue(withUnassigned) })}
+        organizationId={1}
+        periodId={11}
+        hasOrganizations
+        onLoadDemo={vi.fn()}
+        loadingDemo={false}
+      />,
+    );
+    const departments = await screen.findByRole("region", { name: "Departments" });
+    const deptRow = within(departments).getByRole("rowheader", { name: "Unassigned" }).closest("tr");
+    expect(deptRow).toHaveTextContent("$4,000");
+    expect(deptRow).toHaveClass("row-unassigned");
+    const funds = screen.getByRole("region", { name: /fund/i });
+    expect(within(funds).getByText("Activity with no fund assigned")).toBeInTheDocument();
   });
 
   it("offers to load synthetic data when there are no organizations", async () => {

@@ -49,7 +49,8 @@ pub fn get_all(conn: &Connection) -> AppResult<BTreeMap<String, String>> {
     Ok(values)
 }
 
-pub fn update(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
+/// Save a setting and its audit event in one transaction: both or neither.
+pub fn update(conn: &mut Connection, key: &str, value: &str) -> AppResult<()> {
     let spec = SPECS
         .iter()
         .find(|s| s.key == key)
@@ -59,14 +60,15 @@ pub fn update(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
             "invalid value for setting '{key}'"
         )));
     }
-    let now = db::now(conn)?;
-    conn.execute(
+    let tx = conn.transaction()?;
+    let now = db::now(&tx)?;
+    tx.execute(
         "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
         params![key, value, now],
     )?;
     audit::record(
-        conn,
+        &tx,
         NewEvent {
             organization_id: None,
             actor: audit::LOCAL_USER,
@@ -76,5 +78,6 @@ pub fn update(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
             detail: serde_json::json!({ "key": key, "value": value }),
         },
     )?;
+    tx.commit()?;
     Ok(())
 }

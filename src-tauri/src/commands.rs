@@ -20,24 +20,49 @@ use crate::error::{AppError, AppResult};
 use crate::reference::{self, FiscalPeriodDto, ImportBatchDto, OrganizationDto};
 use crate::settings;
 
+/// Backend state. When the database cannot be opened or upgraded at launch the
+/// app still starts, and every command returns the startup error so the window
+/// can explain what happened (instead of the process exiting without a word).
 pub struct AppState {
-    pub db: Mutex<Connection>,
+    db: Result<Mutex<Connection>, String>,
     pub db_path: PathBuf,
-    pub migration: MigrationReport,
+    pub migration: Option<MigrationReport>,
 }
 
 impl AppState {
-    fn conn(&self) -> AppResult<MutexGuard<'_, Connection>> {
-        self.db.lock().map_err(|_| AppError::StateUnavailable)
+    pub fn ready(conn: Connection, db_path: PathBuf, migration: MigrationReport) -> AppState {
+        AppState {
+            db: Ok(Mutex::new(conn)),
+            db_path,
+            migration: Some(migration),
+        }
+    }
+
+    pub fn failed(error: &AppError, db_path: PathBuf) -> AppState {
+        AppState {
+            db: Err(error.to_string()),
+            db_path,
+            migration: None,
+        }
+    }
+
+    pub fn conn(&self) -> AppResult<MutexGuard<'_, Connection>> {
+        match &self.db {
+            Ok(db) => db.lock().map_err(|_| AppError::StateUnavailable),
+            Err(message) => Err(AppError::Startup(message.clone())),
+        }
     }
 }
 
-fn require_id(value: i64, what: &str) -> AppResult<i64> {
-    if value > 0 {
+/// Largest id the frontend can hold exactly (JavaScript `Number.MAX_SAFE_INTEGER`).
+pub const MAX_SAFE_ID: i64 = 9_007_199_254_740_991;
+
+pub fn require_id(value: i64, what: &str) -> AppResult<i64> {
+    if (1..MAX_SAFE_ID).contains(&value) {
         Ok(value)
     } else {
         Err(AppError::validation(format!(
-            "{what} must be a positive id"
+            "{what} must be a positive id below {MAX_SAFE_ID}"
         )))
     }
 }
@@ -49,7 +74,7 @@ pub struct AppInfoDto {
     pub database_path: String,
     pub schema_version: i64,
     pub latest_schema_version: i64,
-    pub migration: MigrationReport,
+    pub migration: Option<MigrationReport>,
     pub sqlite_version: &'static str,
 }
 
@@ -129,5 +154,5 @@ pub fn update_setting(state: State<'_, AppState>, key: String, value: String) ->
     if key.len() > 64 || value.len() > 1000 {
         return Err(AppError::validation("setting key or value is too long"));
     }
-    settings::update(&*state.conn()?, &key, &value)
+    settings::update(&mut *state.conn()?, &key, &value)
 }

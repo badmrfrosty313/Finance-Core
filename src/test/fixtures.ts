@@ -32,6 +32,7 @@ export const periods: FiscalPeriodDto[] = [
     startDate: "2025-07-01",
     endDate: "2025-07-31",
     status: "open",
+    locked: false,
     postedEntryCount: 12,
   },
   {
@@ -42,6 +43,7 @@ export const periods: FiscalPeriodDto[] = [
     startDate: "2025-08-01",
     endDate: "2025-08-31",
     status: "open",
+    locked: false,
     postedEntryCount: 0,
   },
 ];
@@ -123,9 +125,9 @@ export function mockApi(overrides: Partial<Api> = {}): Api {
     appInfo: vi.fn().mockResolvedValue({
       version: "0.1.0",
       databasePath: "C:\\test\\financecore.sqlite3",
-      schemaVersion: 2,
-      latestSchemaVersion: 2,
-      migration: { fromVersion: 2, toVersion: 2, applied: [], backupPath: null },
+      schemaVersion: 3,
+      latestSchemaVersion: 3,
+      migration: { fromVersion: 3, toVersion: 3, applied: [], backupPath: null },
       sqliteVersion: "3.50.0",
     }),
     listOrganizations: vi.fn().mockResolvedValue([organization]),

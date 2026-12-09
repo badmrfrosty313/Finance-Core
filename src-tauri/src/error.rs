@@ -20,6 +20,30 @@ pub enum AppError {
     Io(#[from] std::io::Error),
     #[error("application state is unavailable")]
     StateUnavailable,
+    /// A reported figure failed its own reconciliation check. Never expected;
+    /// reporting stops rather than showing numbers that do not tie out.
+    #[error("integrity check failed: {0}")]
+    Integrity(String),
+    #[error("{}", migration_failed_message(.reason, *.version, .backup_path.as_deref()))]
+    MigrationFailed {
+        reason: String,
+        version: i64,
+        backup_path: Option<String>,
+    },
+    #[error("the pre-upgrade backup failed verification, so the database was not upgraded: {0}")]
+    BackupFailed(String),
+    /// The database could not be opened at launch; every command reports why.
+    #[error("FinanceCore could not open its database: {0}")]
+    Startup(String),
+}
+
+fn migration_failed_message(reason: &str, version: i64, backup: Option<&str>) -> String {
+    let backup = backup.map_or_else(String::new, |path| {
+        format!(" A verified backup taken before the upgrade is at {path}.")
+    });
+    format!(
+        "the database upgrade failed and was rolled back; the database is unchanged at schema version {version}.{backup} Reason: {reason}"
+    )
 }
 
 impl AppError {
@@ -36,6 +60,9 @@ impl AppError {
             AppError::SchemaTooNew { .. } | AppError::MigrationChecksumMismatch { .. } => "schema",
             AppError::Io(_) => "io",
             AppError::StateUnavailable => "state",
+            AppError::Integrity(_) => "integrity",
+            AppError::MigrationFailed { .. } | AppError::BackupFailed(_) => "schema",
+            AppError::Startup(_) => "startup",
         }
     }
 }

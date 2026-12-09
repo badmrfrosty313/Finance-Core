@@ -2,6 +2,39 @@
 
 All notable changes are recorded here. Format based on Keep a Changelog; versions follow Semantic Versioning.
 
+## [0.1.1] — 2026-12-09 — Sprint 001.1: Financial integrity hardening (unreleased)
+
+Resolves the ten findings of the Sprint 001 adversarial review and two further findings from the ChatGPT review. Details and evidence: HANDOFF.md §11, VALIDATION.md.
+
+### Security / integrity
+
+- Migration 0003: `INSERT OR REPLACE` / `UPDATE OR REPLACE` can no longer delete or rewrite ledger, audit, provenance, or reference rows (insert guards on every protected table; `recursive_triggers` on as defense in depth).
+- Reference data that history depends on is frozen once used: organization base currency, account classification and cash flag, codes, fund restriction, period dates.
+- Organization isolation and delete protection are enforced by triggers as well as composite foreign keys, so they hold for a writer with `foreign_keys` off.
+- Per-line ceiling of 10^15 minor units (journal and budget lines); aggregates computed exactly in 128-bit integers.
+- Posting, period and budget transitions, and draft deletion write their audit event inside the same statement (triggers); settings and migrations write theirs in the same transaction.
+- Entry numbers come from a forward-only per-organization sequence and are never reused.
+- Reversals must mirror a posted entry exactly and an entry can be reversed only once.
+- Imported files, import batches and source rows are permanent; import batch status follows pending → validated → committed/rejected.
+- Strict Gregorian dates (leap years, month lengths, years 1900–9999) in Rust and in the database.
+- Ids at or above 2^53 − 1 are refused by the database and by commands.
+
+### Changed
+
+- Fiscal periods: explicit lifecycle open → closed → locked, reopen with a reason; every transition records who, when and why. Closing is refused while drafts exist in the period.
+- Budget versions are created as drafts and adopted/archived through an attributed, audited transition; lines can change only while draft.
+- Department and fund breakdowns include an "Unassigned" row, and the backend verifies that department, fund, account and trend breakdowns reconcile exactly to organization totals (an `integrity` error otherwise).
+- All pending migrations run in one transaction with their audit event. Pre-upgrade backups are verified (integrity check, foreign-key check, schema version, row counts) and named with millisecond precision plus a collision suffix.
+- A startup failure (e.g. a failed upgrade) is reported in the window instead of crashing; the message states the database is unchanged and where the verified backup is.
+- A failed settings save restores the previous value and shows a dismissible alert.
+- Version 0.1.1.
+
+### Added
+
+- `calendar`, `periods` and `budget` Rust modules.
+- Regression suite `tests/hardening.rs` (26 tests) and a committed synthetic v0.1.0 database fixture for upgrade tests.
+- Dependabot (npm, cargo, GitHub Actions) and a weekly + per-PR dependency audit workflow (`npm audit`, `cargo audit`); Dependabot security alerts enabled on the repository.
+
 ## [0.1.0] — 2026-12-09 — Sprint 001: Foundation (unreleased)
 
 ### Added

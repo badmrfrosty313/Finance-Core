@@ -25,7 +25,9 @@ These rules apply to every AI contributor (Claude, ChatGPT, Gemini, and any othe
 - Use checked arithmetic. Overflow is an error, never a wrap or a float.
 - In SQL, use `sum()` on integer columns. Never `total()`, `avg()`, or `-` between sums for money; compute differences in Rust.
 - Unbalanced journal entries must never be postable. Posted entries are immutable; corrections are reversing entries.
-- Keep organization data isolated: every organization-scoped table has `organization_id`, composite foreign keys, and every query filters by organization.
+- Keep organization data isolated: every organization-scoped table has `organization_id`, composite foreign keys, same-organization triggers (do not rely on `PRAGMA foreign_keys`), and every query filters by organization.
+- Amounts in a line must stay within ±10^15 minor units; aggregate in `i128` (or the split-sum pattern in `dashboard.rs`), never in a single `i64` SQL `sum()` over unbounded data.
+- Financial writes go through APIs that take `&rusqlite::Transaction`, and their audit event must be written in the same transaction (preferably by trigger).
 - Preserve original imported data. Distinguish imported, normalized, and derived records (`origin`, `source_row_id`).
 - Every dashboard or report figure must be calculated from stored records. Never hard-code a figure that looks calculated.
 
@@ -34,7 +36,9 @@ These rules apply to every AI contributor (Claude, ChatGPT, Gemini, and any othe
 - Schema changes are new numbered files in `src-tauri/migrations/` added to `db::MIGRATIONS`. **Never edit a migration that has been committed**; the checksum check will refuse to start.
 - Use parameterized SQL only. If a SQL fragment must vary (e.g. a column name), select it from a fixed `match`, never from input.
 - New organization-scoped tables follow the conventions in ARCHITECTURE.md (STRICT, `UNIQUE (organization_id, id)`, composite foreign keys).
-- Add integration tests for every new integrity rule, including a test that the violation is rejected.
+- Add integration tests for every new integrity rule, including a test that the violation is rejected, and test it from a connection with `foreign_keys` and `recursive_triggers` off (see `bare()` in `tests/hardening.rs`).
+- Every protected table needs an insert guard against `INSERT OR REPLACE`, and an update guard for columns history depends on.
+- Upgrade tests run against `tests/fixtures/v0.1.0-demo.sqlite3`. Never replace it with non-synthetic data.
 
 ## 5. Security and privacy
 
@@ -65,6 +69,6 @@ These rules apply to every AI contributor (Claude, ChatGPT, Gemini, and any othe
 - Update CHANGELOG.md for user-visible changes.
 - Before ending a work session, update HANDOFF.md: completed work, outstanding tasks, decisions, known issues, exact test results, and the recommended next task.
 
-## 9. Review (Gemini and other reviewers)
+## 9. Review (ChatGPT and other reviewers)
 
 Reviewers verify claims independently: run the checks, read the diff, and test integrity rules directly against the database where practical. Findings go in HANDOFF.md under "Review findings" with severity and file/line references.

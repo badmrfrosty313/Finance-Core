@@ -51,6 +51,8 @@ pub struct FiscalPeriodDto {
     pub start_date: String,
     pub end_date: String,
     pub status: String,
+    /// A locked period is closed permanently.
+    pub locked: bool,
     pub posted_entry_count: i64,
 }
 
@@ -61,6 +63,7 @@ pub fn list_fiscal_periods(
     get_organization(conn, organization_id)?;
     let mut stmt = conn.prepare(
         "SELECT p.id, p.fiscal_year, p.period_number, p.name, p.start_date, p.end_date, p.status,
+                p.locked_at IS NOT NULL,
                 (SELECT count(*) FROM journal_entries e
                  WHERE e.fiscal_period_id = p.id AND e.status = 'posted')
          FROM fiscal_periods p
@@ -76,7 +79,8 @@ pub fn list_fiscal_periods(
             start_date: r.get(4)?,
             end_date: r.get(5)?,
             status: r.get(6)?,
-            posted_entry_count: r.get(7)?,
+            locked: r.get(7)?,
+            posted_entry_count: r.get(8)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

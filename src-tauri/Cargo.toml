@@ -1,6 +1,6 @@
 [package]
 name = "financecore"
-version = "0.1.0"
+version = "0.1.1"
 description = "FinanceCore — local-first financial intelligence desktop application"
 authors = ["FinanceCore contributors"]
 edition = "2021"

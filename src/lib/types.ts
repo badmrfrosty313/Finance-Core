@@ -23,6 +23,8 @@ export interface FiscalPeriodDto {
   startDate: string;
   endDate: string;
   status: "open" | "closed";
+  /** A locked period is closed permanently. */
+  locked: boolean;
   postedEntryCount: number;
 }
 
@@ -54,12 +56,14 @@ export interface DashboardDto {
     difference: MoneyDto;
     balanced: boolean;
   };
-  departments: { code: string; name: string; revenue: VarianceDto; expenses: VarianceDto }[];
+  /** `code` is null for the Unassigned row (activity with no department). */
+  departments: { code: string | null; name: string; revenue: VarianceDto; expenses: VarianceDto }[];
   accounts: { code: string; name: string; accountType: "revenue" | "expense"; variance: VarianceDto }[];
+  /** `code` and `restriction` are null for the Unassigned row (activity with no fund). */
   funds: {
-    code: string;
+    code: string | null;
     name: string;
-    restriction: "without_donor_restrictions" | "with_donor_restrictions";
+    restriction: "without_donor_restrictions" | "with_donor_restrictions" | null;
     revenue: MoneyDto;
     expenses: MoneyDto;
     net: MoneyDto;
@@ -116,7 +120,7 @@ export interface AppInfoDto {
   databasePath: string;
   schemaVersion: number;
   latestSchemaVersion: number;
-  migration: MigrationReport;
+  migration: MigrationReport | null;
   sqliteVersion: string;
 }
 

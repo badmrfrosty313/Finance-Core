@@ -781,3 +781,16 @@ select {
     transition: none;
   }
 }
+
+/* Unassigned breakdown rows: visually secondary, still part of the totals. */
+.row-unassigned th {
+  font-style: italic;
+  color: var(--color-text-muted);
+}
+
+/* A failed settings save, shown above the page content. */
+.setting-error {
+  margin: var(--space-3) var(--space-5) 0;
+  justify-content: space-between;
+  align-items: center;
+}

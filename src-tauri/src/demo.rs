@@ -8,11 +8,13 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
 use crate::audit::{self, NewEvent};
+use crate::budget;
+use crate::calendar::days_in_month;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::ledger::{self, NewEntry, NewLine, Origin, Side};
@@ -149,15 +151,6 @@ pub fn load(conn: &mut Connection, actor: &str) -> AppResult<DemoLoadReport> {
     Ok(report)
 }
 
-fn days_in_month(year: i32, month: u32) -> u32 {
-    match month {
-        4 | 6 | 9 | 11 => 30,
-        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
-        2 => 28,
-        _ => 31,
-    }
-}
-
 const MONTH_NAMES: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -231,7 +224,8 @@ fn insert_all<T>(
 }
 
 #[allow(clippy::too_many_lines)]
-fn seed_organization(conn: &Connection, profile: &DemoProfile, actor: &str) -> AppResult<i64> {
+fn seed_organization(tx: &Transaction<'_>, profile: &DemoProfile, actor: &str) -> AppResult<i64> {
+    let conn: &Connection = tx;
     let usd = Currency::USD;
     let now = db::now(conn)?;
     conn.execute(
@@ -334,7 +328,7 @@ fn seed_organization(conn: &Connection, profile: &DemoProfile, actor: &str) -> A
     let post =
         |period: &Period, date: String, description: &str, lines: Vec<NewLine>| -> AppResult<i64> {
             ledger::create_and_post(
-                conn,
+                tx,
                 org,
                 &NewEntry {
                     fiscal_period_id: period.id,
@@ -646,11 +640,12 @@ fn seed_organization(conn: &Connection, profile: &DemoProfile, actor: &str) -> A
         )?;
     }
 
-    // Adopted budget: flat monthly amounts (no seasonality), so variances are visible.
+    // Budget: flat monthly amounts (no seasonality), so variances are visible.
+    // Created as a draft, filled, then adopted (adopted budgets are immutable).
     let created_at = db::now(conn)?;
     conn.execute(
         "INSERT INTO budget_versions (organization_id, fiscal_year, name, status, created_at)
-         VALUES (?1, ?2, ?3, 'adopted', ?4)",
+         VALUES (?1, ?2, ?3, 'draft', ?4)",
         params![
             org,
             profile.fiscal_year,
@@ -715,11 +710,13 @@ fn seed_organization(conn: &Connection, profile: &DemoProfile, actor: &str) -> A
                 period.id,
                 a(account)?,
                 depts.get(dept)?,
-                amount.minor(),
+                amount.to_storage_minor()?,
                 usd.code()
             ])?;
         }
     }
+    drop(budget_stmt);
+    budget::adopt(tx, org, budget_id, actor)?;
 
     audit::record(
         conn,
@@ -749,13 +746,5 @@ mod tests {
         let january = &PROFILES[1];
         assert_eq!(calendar_month(january, 1), (2026, 1));
         assert_eq!(calendar_month(january, 12), (2026, 12));
-    }
-
-    #[test]
-    fn leap_years() {
-        assert_eq!(days_in_month(2024, 2), 29);
-        assert_eq!(days_in_month(2026, 2), 28);
-        assert_eq!(days_in_month(2000, 2), 29);
-        assert_eq!(days_in_month(1900, 2), 28);
     }
 }

@@ -4,12 +4,13 @@
 use financecore_lib::dashboard;
 use financecore_lib::db::{self, MIGRATIONS};
 use financecore_lib::demo;
-use financecore_lib::error::AppError;
+use financecore_lib::error::{AppError, AppResult};
 use financecore_lib::ledger::{self, NewEntry, NewLine, Origin, Side};
 use financecore_lib::money::{Currency, Money};
+use financecore_lib::periods;
 use financecore_lib::reference;
 use financecore_lib::settings;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction};
 
 fn migrated() -> Connection {
     let mut conn = db::open_in_memory().expect("open");
@@ -21,6 +22,17 @@ fn with_demo() -> Connection {
     let mut conn = migrated();
     demo::load(&mut conn, "test").expect("load demo");
     conn
+}
+
+/// Run `f` in a transaction that commits only if it succeeds.
+fn in_tx<T>(
+    conn: &mut Connection,
+    f: impl FnOnce(&Transaction<'_>) -> AppResult<T>,
+) -> AppResult<T> {
+    let tx = conn.transaction()?;
+    let value = f(&tx)?;
+    tx.commit()?;
+    Ok(value)
 }
 
 fn org_id(conn: &Connection, code: &str) -> i64 {
@@ -97,7 +109,7 @@ fn insert_line(
 
 fn post_sql(conn: &Connection, entry: i64) -> rusqlite::Result<usize> {
     conn.execute(
-        "UPDATE journal_entries SET status = 'posted', posted_at = 'now' WHERE id = ?1",
+        "UPDATE journal_entries SET status = 'posted', posted_at = 'now', posted_by = 'test' WHERE id = ?1",
         params![entry],
     )
 }
@@ -180,7 +192,7 @@ fn upgrading_an_existing_file_creates_a_backup_first() {
     }
     let (conn, report) = db::open_and_migrate(&path).unwrap();
     assert_eq!(report.from_version, 1);
-    assert_eq!(report.applied, vec![2]);
+    assert_eq!(report.applied, vec![2, 3]);
     let backup = report.backup_path.expect("backup created");
     assert!(std::path::Path::new(&backup).exists());
     assert_eq!(db::current_version(&conn).unwrap(), db::latest_version());
@@ -253,7 +265,7 @@ fn database_rejects_posting_unbalanced_entries() {
 
 #[test]
 fn ledger_module_rejects_unbalanced_and_posts_balanced_entries() {
-    let conn = migrated();
+    let mut conn = migrated();
     let (org, period, cash, revenue) = tiny_org(&conn, "T1", "USD");
     let usd = |m: i64| Money::from_minor(m, Currency::USD);
     let unbalanced = NewEntry {
@@ -267,7 +279,7 @@ fn ledger_module_rejects_unbalanced_and_posts_balanced_entries() {
         ],
     };
     assert!(matches!(
-        ledger::create_draft(&conn, org, &unbalanced),
+        in_tx(&mut conn, |tx| ledger::create_draft(tx, org, &unbalanced)),
         Err(AppError::Validation(_))
     ));
     assert_eq!(scalar(&conn, "SELECT count(*) FROM journal_entries", []), 0);
@@ -279,7 +291,10 @@ fn ledger_module_rejects_unbalanced_and_posts_balanced_entries() {
         ],
         ..unbalanced
     };
-    let id = ledger::create_and_post(&conn, org, &balanced, "test").unwrap();
+    let id = in_tx(&mut conn, |tx| {
+        ledger::create_and_post(tx, org, &balanced, "test")
+    })
+    .unwrap();
     let status: String = conn
         .query_row(
             "SELECT status FROM journal_entries WHERE id = ?1",
@@ -319,21 +334,33 @@ fn posting_requires_open_period_and_date_inside_period() {
         params![entry],
     )
     .unwrap();
-    conn.execute(
-        "UPDATE fiscal_periods SET status = 'closed' WHERE id = ?1",
-        params![period],
-    )
+    // A period with an unposted draft cannot be closed, so a draft can never
+    // be stranded in (or posted into) a closed period.
+    let err = conn
+        .execute(
+            "UPDATE fiscal_periods SET status = 'closed', status_changed_at = 'now',
+                    status_changed_by = 'test', status_reason = 'month end' WHERE id = ?1",
+            params![period],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("draft"), "{err}");
+    post_sql(&conn, entry).unwrap();
+
+    // Once closed, no entry can be created in the period.
+    let mut conn = conn;
+    in_tx(&mut conn, |tx| {
+        periods::close(tx, org, period, "test", "month end")
+    })
     .unwrap();
-    assert!(post_sql(&conn, entry)
+    let blocked = conn.execute(
+        "INSERT INTO journal_entries (organization_id, fiscal_period_id, entry_number, entry_date, description, origin, created_at)
+         VALUES (?1, ?2, 'JE-2', '2026-01-15', 'Late entry', 'manual', 'now')",
+        params![org, period],
+    );
+    assert!(blocked
         .unwrap_err()
         .to_string()
-        .contains("closed"));
-    conn.execute(
-        "UPDATE fiscal_periods SET status = 'open' WHERE id = ?1",
-        params![period],
-    )
-    .unwrap();
-    post_sql(&conn, entry).unwrap();
+        .contains("open fiscal period"));
 }
 
 #[test]
@@ -380,12 +407,19 @@ fn foreign_currency_lines_cannot_be_posted() {
     let conn = migrated();
     let (org, period, cash, revenue) = tiny_org(&conn, "T1", "USD");
     let entry = insert_draft(&conn, org, period, "JE-1");
-    insert_line(&conn, org, entry, 1, cash, 100, 0, "EUR").unwrap();
-    insert_line(&conn, org, entry, 2, revenue, 0, 100, "EUR").unwrap();
-    assert!(post_sql(&conn, entry)
-        .unwrap_err()
-        .to_string()
-        .contains("currency"));
+    // Since migration 0003 a foreign-currency line is refused on insert, and
+    // the posting check from migration 0002 remains as a second barrier.
+    let err = insert_line(&conn, org, entry, 1, cash, 100, 0, "EUR").unwrap_err();
+    assert!(err.to_string().contains("currency"), "{err}");
+    insert_line(&conn, org, entry, 1, cash, 100, 0, "USD").unwrap();
+    insert_line(&conn, org, entry, 2, revenue, 0, 100, "USD").unwrap();
+    let err = conn
+        .execute(
+            "UPDATE journal_lines SET currency_code = 'EUR' WHERE journal_entry_id = ?1",
+            params![entry],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("currency"), "{err}");
 }
 
 // --- Organization isolation -------------------------------------------------------
@@ -398,8 +432,11 @@ fn rows_cannot_reference_another_organizations_records() {
     let entry_b = insert_draft(&conn, org_b, period_b, "JE-1");
     // Org B's line pointing at org A's account violates the composite foreign key.
     let err = insert_line(&conn, org_b, entry_b, 1, cash_a, 100, 0, "USD").unwrap_err();
+    // Refused by the 0003 isolation trigger (any connection) before the
+    // composite foreign key (connections with foreign keys on) is reached.
+    let message = err.to_string().to_lowercase();
     assert!(
-        err.to_string().to_lowercase().contains("foreign key"),
+        message.contains("own organization") || message.contains("foreign key"),
         "{err}"
     );
     // A line labeled org A attached to org B's entry is also rejected.
@@ -410,7 +447,7 @@ fn rows_cannot_reference_another_organizations_records() {
 
 #[test]
 fn dashboard_is_isolated_per_organization() {
-    let conn = with_demo();
+    let mut conn = with_demo();
     let hcs = org_id(&conn, "HCS-DEMO");
     let lfrc = org_id(&conn, "LFRC-DEMO");
     let hcs_period = *reference::list_fiscal_periods(&conn, hcs)
@@ -432,21 +469,23 @@ fn dashboard_is_isolated_per_organization() {
         )
         .unwrap();
     let usd = |m: i64| Money::from_minor(m, Currency::USD);
-    ledger::create_and_post(
-        &conn,
-        lfrc,
-        &NewEntry {
-            fiscal_period_id: lfrc_period,
-            entry_date: "2026-01-20".into(),
-            description: "Isolation probe".into(),
-            origin: Origin::Manual,
-            lines: vec![
-                NewLine::new(accounts.0, Side::Debit, usd(123_456_789)),
-                NewLine::new(accounts.1, Side::Credit, usd(123_456_789)),
-            ],
-        },
-        "test",
-    )
+    in_tx(&mut conn, |tx| {
+        ledger::create_and_post(
+            tx,
+            lfrc,
+            &NewEntry {
+                fiscal_period_id: lfrc_period,
+                entry_date: "2026-01-20".into(),
+                description: "Isolation probe".into(),
+                origin: Origin::Manual,
+                lines: vec![
+                    NewLine::new(accounts.0, Side::Debit, usd(123_456_789)),
+                    NewLine::new(accounts.1, Side::Credit, usd(123_456_789)),
+                ],
+            },
+            "test",
+        )
+    })
     .unwrap();
 
     let after = serde_json::to_value(dashboard::build(&conn, hcs, hcs_period).unwrap()).unwrap();
@@ -461,7 +500,7 @@ fn dashboard_is_isolated_per_organization() {
         Err(AppError::NotFound(_))
     ));
     assert!(matches!(
-        ledger::post(&conn, hcs, 1_000_000, "test"),
+        in_tx(&mut conn, |tx| ledger::post(tx, hcs, 1_000_000, "test")),
         Err(AppError::NotFound(_))
     ));
 }
@@ -689,15 +728,15 @@ fn original_source_rows_are_immutable() {
 
 #[test]
 fn settings_are_allow_listed_and_validated() {
-    let conn = migrated();
+    let mut conn = migrated();
     assert_eq!(settings::get_all(&conn).unwrap()["theme"], "system");
-    settings::update(&conn, "theme", "dark").unwrap();
+    settings::update(&mut conn, "theme", "dark").unwrap();
     assert_eq!(settings::get_all(&conn).unwrap()["theme"], "dark");
-    assert!(settings::update(&conn, "theme", "purple").is_err());
-    assert!(settings::update(&conn, "telemetry_endpoint", "https://example.invalid").is_err());
-    assert!(settings::update(&conn, "selected_organization_id", "-1").is_err());
+    assert!(settings::update(&mut conn, "theme", "purple").is_err());
+    assert!(settings::update(&mut conn, "telemetry_endpoint", "https://example.invalid").is_err());
+    assert!(settings::update(&mut conn, "selected_organization_id", "-1").is_err());
     assert!(settings::update(
-        &conn,
+        &mut conn,
         "selected_organization_id",
         "1; DROP TABLE organizations"
     )

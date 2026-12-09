@@ -1,4 +1,5 @@
 import type { FiscalPeriodDto, OrganizationDto } from "../lib/types";
+import { parseId } from "../lib/ids";
 import { Icon } from "./Icon";
 import { Badge } from "./ui";
 
@@ -35,7 +36,8 @@ export function TopBar({
             value={organizationId ?? ""}
             disabled={organizations.length === 0}
             onChange={(e) => {
-              onOrganizationChange(Number(e.target.value));
+              const id = parseId(e.target.value);
+              if (id !== null) onOrganizationChange(id);
             }}
           >
             {organizations.length === 0 ? <option value="">No organizations</option> : null}
@@ -52,7 +54,8 @@ export function TopBar({
             value={periodId ?? ""}
             disabled={periods.length === 0}
             onChange={(e) => {
-              onPeriodChange(Number(e.target.value));
+              const id = parseId(e.target.value);
+              if (id !== null) onPeriodChange(id);
             }}
           >
             {periods.length === 0 ? <option value="">—</option> : null}
@@ -60,6 +63,7 @@ export function TopBar({
               <option key={p.id} value={p.id}>
                 {`FY${p.fiscalYear} P${String(p.periodNumber).padStart(2, "0")} · ${p.name}`}
                 {p.postedEntryCount === 0 ? " (no activity)" : ""}
+                {p.locked ? " (locked)" : p.status === "closed" ? " (closed)" : ""}
               </option>
             ))}
           </select>

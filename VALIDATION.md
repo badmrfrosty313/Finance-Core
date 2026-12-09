@@ -2,6 +2,49 @@
 
 How to verify FinanceCore, and the results of the most recent verification run. Results are recorded only for commands that were actually executed.
 
+## Sprint 001.1 run (0.1.1, 2026-12-09)
+
+Same environment as below. All commands were executed; results are as recorded.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting (frontend) | `npm run format:check` | Pass |
+| Lint | `npm run lint` | Pass — 0 problems |
+| Type check | `npm run typecheck` | Pass |
+| Frontend tests | `npm test` | Pass — 5 files, 27 tests |
+| Formatting (Rust) | `cargo fmt --check` | Pass |
+| Rust lint | `cargo clippy --locked --all-targets -- -D warnings` | Pass |
+| Rust tests | `cargo test --locked` | Pass — 26 unit + 26 regression (`tests/hardening.rs`) + 18 integration = 70 |
+| Original review attacks | 21 SQL attacks from the Sprint 001 review, re-run with Python's SQLite 3.50 on a connection with `foreign_keys` and `recursive_triggers` **off** | 21 of 21 blocked (the cross-organization line was bypassed on the first re-run; fixed by the isolation triggers, ADR-012) |
+| Dependency audit | `npm audit` / `cargo audit` | 0 vulnerabilities / 0 vulnerabilities, 1 warning (RUSTSEC-2026-0543, `chrono` unmaintained, transitive via Tauri; not a vulnerability) |
+| Installers | `npm run app:build` | Pass — `FinanceCore_0.1.1_x64_en-US.msi` 2.36 MiB, `FinanceCore_0.1.1_x64-setup.exe` 1.77 MiB |
+| NSIS install | `setup.exe /S` | Pass — exit 0; installed to `%LOCALAPPDATA%\FinanceCore` (financecore.exe + uninstall.exe); per-user uninstall entry "FinanceCore 0.1.1" |
+| Upgrade in installed app | launch with `FINANCECORE_DB_PATH` = copy of `tests/fixtures/v0.1.0-demo.sqlite3` | Pass — window "FinanceCore"; schema 2 → 3; verified backup `upgrade.sqlite3.pre-v2-<ms>.bak` (schema 2, integrity ok, 350 entries); 350 posted entries, settings and 356 earlier audit events preserved; one `database.migrated` event naming the backup; `integrity_check` ok, `foreign_key_check` empty |
+| Persistence | second launch on the same file | Pass — no further migration or backup; 357 audit events, 350 entries, settings unchanged |
+| Fresh database | launch with a new `FINANCECORE_DB_PATH` | Pass — schema 1–3 applied, 78 triggers, no organizations |
+| Uninstall | `uninstall.exe /S` | Pass — exit 0; install folder, uninstall entry and Start-menu shortcut removed; the test databases (outside the install folder) were left untouched, as intended |
+| MSI | `msiexec /a … /qn` (administrative extract) | Pass — exit 0, `PFiles\FinanceCoreinancecore.exe` extracted. A per-machine MSI install was **not** run (needs administrator rights) |
+
+Caveats: the install test ran from a shell inside the Claude desktop app, which is a packaged (MSIX) Windows app, so Windows may have virtualized some per-user writes. The app was found at its real path and removal was verified there, but a manual install outside that environment is still recommended. Dashboard figures in the installed build were not re-read on screen this time: the window did not come to the front for automation. The figures are covered by `dashboard_matches_independently_derived_figures` and by `f9_upgrading_the_v0_1_0_database_preserves_everything`, which compares the upgraded fixture's figures with v0.1.0's.
+
+### Regression tests per finding (`src-tauri/tests/hardening.rs`)
+
+| Finding | Tests |
+| --- | --- |
+| F1 REPLACE bypass | `f1_insert_or_replace_cannot_rewrite_a_posted_entry`, `f1_update_or_replace_cannot_delete_a_posted_line`, `f1_audit_events_and_source_rows_cannot_be_replaced`, `f1_reference_data_cannot_be_replaced`, `f1_ids_beyond_javascript_precision_are_refused` |
+| F2 mutable reference data / periods | `f2_reference_data_is_frozen_once_used`, `f2_fund_restriction_and_codes_are_frozen_once_used`, `f2_period_lifecycle_is_explicit_and_audited`, `f2_periods_cannot_overlap` |
+| F3 amounts and aggregates | `f3_line_amounts_have_a_ceiling_at_every_layer`, `f3_totals_beyond_64_bits_are_exact`, `f3_budget_amounts_have_a_ceiling`; `money.rs` i128 tests |
+| F4 atomic audit | `f4_posting_rolls_back_if_its_audit_record_fails`, `f4_settings_and_period_changes_roll_back_with_their_audit_record` |
+| F5 entry numbers | `f5_entry_numbers_are_never_reused` |
+| F6 budget rules | `f6_budget_rules` |
+| F7 provenance | `f7_import_provenance_is_permanent` |
+| F8 reversals | `f8_reversals_must_mirror_a_posted_entry_once` |
+| F9 migrations / backups | `f9_upgrading_the_v0_1_0_database_preserves_everything`, `f9_a_failed_upgrade_changes_nothing_and_the_backup_restores`, `f9_preflight_refuses_data_that_breaks_the_new_rules`, `f9_backup_verification_detects_a_bad_copy`; `db.rs` unit tests for backup names and pragmas |
+| F10 ids / startup / settings UI | `f10_ids_and_startup_failures_are_reported`; `ids.test.ts`; `App.test.tsx` (failed save restores and alerts; startup error shown) |
+| ChatGPT: Gregorian dates | `gregorian_dates_are_enforced_by_api_and_database`; `calendar.rs` unit tests |
+| ChatGPT: unassigned activity | `department_and_fund_breakdowns_include_unassigned_activity_and_reconcile`; `DashboardView.test.tsx` |
+| Found during verification | `isolation_holds_for_a_writer_with_foreign_keys_off` |
+
 ## Environment of the recorded run
 
 - Date: 2026-12-09

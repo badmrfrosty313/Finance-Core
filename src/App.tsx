@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { BackendUnavailableError, errorMessage, tauriApi, type Api } from "./lib/api";
+import { parseId } from "./lib/ids";
 import { findModule } from "./lib/modules";
 import type { Route } from "./lib/navigation";
 import type { AppInfoDto, FiscalPeriodDto, OrganizationDto, Settings, ThemeSetting } from "./lib/types";
@@ -11,6 +12,12 @@ import { ModuleView } from "./views/ModuleView";
 import { ImportCenterView } from "./views/ImportCenterView";
 import { AuditView } from "./views/AuditView";
 import { SettingsView } from "./views/SettingsView";
+
+const SETTING_LABELS: Record<keyof Settings, string> = {
+  theme: "theme",
+  sidebar_collapsed: "sidebar layout",
+  selected_organization_id: "selected organization",
+};
 
 const DEFAULT_SETTINGS: Settings = {
   theme: "system",
@@ -64,6 +71,7 @@ export function App({ api = tauriApi }: { api?: Api }) {
   const [ready, setReady] = useState(false);
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [demoMessage, setDemoMessage] = useState<string | null>(null);
+  const [settingError, setSettingError] = useState<string | null>(null);
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() => resolveTheme("system"));
 
   // Apply the theme to the document root.
@@ -102,8 +110,7 @@ export function App({ api = tauriApi }: { api?: Api }) {
       const loaded = await api.getSettings();
       if (run.cancelled) return;
       setSettings({ ...DEFAULT_SETTINGS, ...loaded });
-      const preferred = Number(loaded.selected_organization_id);
-      await refreshOrganizations(Number.isInteger(preferred) && preferred > 0 ? preferred : null);
+      await refreshOrganizations(parseId(loaded.selected_organization_id));
       setAppInfo(await api.appInfo());
     })()
       .catch((err: unknown) => {
@@ -142,14 +149,22 @@ export function App({ api = tauriApi }: { api?: Api }) {
     };
   }, [api, organizationId]);
 
+  // Settings apply immediately. If saving fails, the previous value is put
+  // back (unless something newer replaced it meanwhile) and the failure is
+  // shown, so the screen never claims a preference that was not saved.
   const saveSetting = useCallback(
     (key: keyof Settings, value: string) => {
+      const previous = settings[key];
+      setSettingError(null);
       setSettings((prev) => ({ ...prev, [key]: value }));
       api.updateSetting(key, value).catch((err: unknown) => {
-        console.error("Failed to save setting", key, errorMessage(err));
+        setSettings((prev) => (prev[key] === value ? { ...prev, [key]: previous } : prev));
+        setSettingError(
+          `Your ${SETTING_LABELS[key]} change could not be saved, so the previous setting was restored. ${errorMessage(err)}`,
+        );
       });
     },
-    [api],
+    [api, settings],
   );
 
   const changeOrganization = (id: number) => {
@@ -258,6 +273,23 @@ export function App({ api = tauriApi }: { api?: Api }) {
             saveSetting("theme", resolvedTheme === "dark" ? "light" : "dark");
           }}
         />
+        {settingError ? (
+          <div className="notice notice-error setting-error" role="alert">
+            <div>
+              <strong>Setting not saved</strong>
+              <p>{settingError}</p>
+            </div>
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                setSettingError(null);
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
         <main className="content" id="main-content">
           {ready ? content : <p className="loading">Opening local database…</p>}
         </main>

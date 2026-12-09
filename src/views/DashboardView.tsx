@@ -245,10 +245,14 @@ export function DashboardView({
               </thead>
               <tbody>
                 {data.funds.map((f) => (
-                  <tr key={f.code}>
+                  <tr key={f.code ?? "unassigned"} className={f.code === null ? "row-unassigned" : undefined}>
                     <th scope="row">
                       <div>{f.name}</div>
-                      <div className="cell-sub">{RESTRICTION_LABEL[f.restriction]}</div>
+                      <div className="cell-sub">
+                        {f.restriction === null
+                          ? "Activity with no fund assigned"
+                          : RESTRICTION_LABEL[f.restriction]}
+                      </div>
                     </th>
                     <td className="num">
                       <Amount value={f.revenue} />
@@ -297,9 +301,15 @@ export function DashboardView({
           </thead>
           <tbody>
             {data.departments.map((d) => (
-              <tr key={d.code}>
+              <tr key={d.code ?? "unassigned"} className={d.code === null ? "row-unassigned" : undefined}>
                 <th scope="row">
-                  <span className="code">{d.code}</span> {d.name}
+                  {d.code === null ? (
+                    <span title="Activity with no department assigned">{d.name}</span>
+                  ) : (
+                    <>
+                      <span className="code">{d.code}</span> {d.name}
+                    </>
+                  )}
                 </th>
                 <td className="num">
                   <Amount value={d.revenue.actual} />
