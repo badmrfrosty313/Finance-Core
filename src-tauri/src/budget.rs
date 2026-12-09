@@ -4,7 +4,7 @@
 //! budget, and every variance reported against it, stays fixed. The database
 //! enforces this and writes the audit event for each transition (migration 0003).
 
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::db;
 use crate::error::{AppError, AppResult};
@@ -22,7 +22,15 @@ fn set_status(
             "a budget status change requires an actor",
         ));
     }
-    let now = db::now(tx)?;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT status_changed_at FROM budget_versions WHERE id = ?1 AND organization_id = ?2",
+            params![version_id, organization_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let now = db::next_timestamp(tx, previous.as_deref())?;
     let changed = tx.execute(
         "UPDATE budget_versions SET status = ?1, status_changed_at = ?2, status_changed_by = ?3
          WHERE id = ?4 AND organization_id = ?5 AND status = ?6",

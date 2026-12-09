@@ -72,7 +72,12 @@ fn transition(
             "the fiscal period is {status}; that change requires it to be {expected}"
         )));
     }
-    let now = db::now(tx)?;
+    let previous: Option<String> = tx.query_row(
+        "SELECT status_changed_at FROM fiscal_periods WHERE id = ?1 AND organization_id = ?2",
+        params![period_id, organization_id],
+        |r| r.get(0),
+    )?;
+    let now = db::next_timestamp(tx, previous.as_deref())?;
     tx.execute(
         "UPDATE fiscal_periods
          SET status = ?1,

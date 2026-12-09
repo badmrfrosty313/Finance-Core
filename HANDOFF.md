@@ -196,3 +196,7 @@ Rust 73 tests pass (26 unit, 29 regression, 18 integration); frontend 27 pass; f
 ### Verdict
 
 No known integrity bypass remains for a writer that uses SQLite normally (any pragmas, any conflict clause). The remaining risks need file-level access or are product limits, and all are documented above. Ready for the product owner's merge decision.
+
+### CI fix after the final review
+
+CI on b76a3b9 failed in `f2_period_lifecycle_is_explicit_and_audited` and `r3_audit_timestamps_must_be_current_and_well_formed`: on the faster CI runner, two period transitions (close then reopen, close then lock) happened in the same millisecond, and the database correctly refused the second because each status change needs a new timestamp. This was a real product bug, not a flaky test: two legitimate changes in quick succession were refused. Period and budget transitions now take `db::next_timestamp`, the current time or the previous change's time plus 1 ms, whichever is later. No trigger or assertion was relaxed. Regression test: `back_to_back_lifecycle_changes_get_distinct_ordered_timestamps` (52 back-to-back period transitions plus a budget adopt-and-archive in one transaction), shown to fail without the fix.

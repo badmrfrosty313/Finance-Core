@@ -1769,3 +1769,47 @@ fn r3_audit_timestamps_must_be_current_and_well_formed() {
     })
     .unwrap();
 }
+
+/// CI regression (b76a3b9): two lifecycle changes in the same millisecond were
+/// refused because each change needs a new timestamp. Back-to-back changes
+/// must always succeed, and stay strictly ordered.
+#[test]
+fn back_to_back_lifecycle_changes_get_distinct_ordered_timestamps() {
+    let mut conn = migrated();
+    let o = org(&conn, "RAPID");
+    for round in 0..25 {
+        in_tx(&mut conn, |tx| {
+            periods::close(tx, o.id, o.period, "controller", "close")?;
+            periods::reopen(tx, o.id, o.period, "controller", &format!("reopen {round}"))
+        })
+        .unwrap();
+    }
+    in_tx(&mut conn, |tx| {
+        periods::close(tx, o.id, o.period, "controller", "final")?;
+        periods::lock(tx, o.id, o.period, "controller", "audited")
+    })
+    .unwrap();
+    let times: Vec<String> = conn
+        .prepare(
+            "SELECT occurred_at FROM audit_events WHERE entity_type = 'fiscal_period' AND entity_id = ?1 ORDER BY id",
+        )
+        .unwrap()
+        .query_map(params![o.period], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(times.len(), 52);
+    assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+
+    conn.execute(
+        "INSERT INTO budget_versions (organization_id, fiscal_year, name, created_at) VALUES (?1, 2026, 'Rapid', 'now')",
+        params![o.id],
+    )
+    .unwrap();
+    let version = conn.last_insert_rowid();
+    in_tx(&mut conn, |tx| {
+        budget::adopt(tx, o.id, version, "board")?;
+        budget::archive(tx, o.id, version, "board")
+    })
+    .unwrap();
+}

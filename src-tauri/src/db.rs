@@ -373,6 +373,22 @@ fn backup_file_name_at(path: &Path, version: i64, stamp: u128) -> AppResult<Path
 }
 
 /// UTC timestamp from SQLite, so all stored times share one clock and format.
+/// A status-change timestamp that is strictly later than `previous`: the
+/// current time, or `previous` plus one millisecond when the clock has not
+/// moved past it (two changes in the same millisecond, or a clock step back).
+/// Period and budget transitions require a new timestamp for every change.
+pub fn next_timestamp(conn: &Connection, previous: Option<&str>) -> AppResult<String> {
+    Ok(conn.query_row(
+        "SELECT CASE
+                    WHEN ?1 IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', 'now') <= ?1
+                    THEN strftime('%Y-%m-%dT%H:%M:%fZ', ?1, '+0.001 seconds')
+                    ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                END",
+        params![previous],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn now(conn: &Connection) -> AppResult<String> {
     Ok(
         conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {

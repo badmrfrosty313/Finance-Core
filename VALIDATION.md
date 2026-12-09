@@ -173,3 +173,11 @@ All of these values matched the application's output exactly.
 6. Collapse/expand the sidebar; toggle the theme; restart the app — preferences persist.
 7. Open each module in the sidebar: each says "Planned — not yet available".
 8. Audit Activity lists `demo.organization_loaded`, `journal_entry.posted`, and `settings.updated` events.
+
+## CI fix (2026-12-09)
+
+| Check | Result |
+| --- | --- |
+| GitHub Actions on b76a3b9 | Backend failed: 2 tests refused a second period transition in the same millisecond (see HANDOFF.md, "CI fix after the final review") |
+| New test `back_to_back_lifecycle_changes_get_distinct_ordered_timestamps` | Fails without the fix, passes with it |
+| `cargo fmt`, `cargo clippy --all-targets -D warnings`, `cargo test --locked` | Pass — 26 unit + 30 regression + 18 integration = 74 |
