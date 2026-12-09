@@ -29,7 +29,10 @@ jobs:
 
   cargo-audit:
     name: cargo audit (RustSec)
-    runs-on: windows-latest
+    # The audit reads only Cargo.lock, so the result does not depend on the OS.
+    # Linux: the Windows image stopped shipping the unzip the installer needs
+    # (CI on 1f47220 failed before the audit ran).
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: taiki-e/install-action@v2

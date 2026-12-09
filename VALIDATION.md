@@ -212,3 +212,11 @@ Performance, release build, synthetic ledger of 20,000 posted two-line entries (
 | Posting and sealing all 20,000 in one transaction | 29 s |
 
 The speed test found that the first version of the chain-order rule searched the whole audit trail for every seal (quadratic: a 20,000-entry run did not finish) and that per-record verification took 2.5 s; both were fixed before commit (primary-key lookups; one ordered pass over the ledger).
+
+## CI fix: cargo audit runner (2026-12-09)
+
+| Check | Result |
+| --- | --- |
+| GitHub Actions on 1f47220 | "cargo audit (RustSec)" failed installing the tool (`unzip: command not found` on the Windows runner); the audit did not run |
+| Fix | Job moved to `ubuntu-latest`; audit command unchanged |
+| Local `cargo audit` | 0 vulnerabilities, 1 allowed warning |

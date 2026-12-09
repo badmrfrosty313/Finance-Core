@@ -216,3 +216,7 @@ The product owner approved adding tamper evidence before merge ("Add it now"). D
 **What it does not do** — it detects, it does not prevent. Someone with the file who rewrites history and recomputes the entire chain is detected only by a checkpoint recorded elsewhere; deleting the newest events with their seals likewise. Reference-data names and period/budget status are outside content seals. Postings now write two audit events each.
 
 **Rules for future work** — open write transactions only with `db::begin` and finish with `db::commit` (AGENTS.md). Never edit migration 0005 once merged.
+
+### CI fix: cargo audit runner
+
+CI on 1f47220 failed in "cargo audit (RustSec)" before the audit ran: the Windows runner image no longer has `unzip`, which `taiki-e/install-action` needs to install `cargo-audit`. The job now runs on `ubuntu-latest`; it reads only `Cargo.lock`, so the result is the same on any OS. The audit command and its failure rules are unchanged. Locally, `cargo audit` reports 0 vulnerabilities.
