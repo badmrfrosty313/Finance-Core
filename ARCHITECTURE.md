@@ -1,0 +1,139 @@
+# FinanceCore Architecture
+
+This document describes what is implemented as of Sprint 001. Planned work is marked as such.
+
+## Overview
+
+```
+┌──────────────────────────── Tauri 2 window (WebView2) ────────────────────────────┐
+│ React 19 + TypeScript (strict)                                                    │
+│   App shell · Sidebar · TopBar · Views (Dashboard, Imports, Audit, Settings,      │
+│   Module placeholders)                                                            │
+│   lib/api.ts ── typed invoke() wrappers ── the only data access path              │
+└───────────────────────────────┬───────────────────────────────────────────────────┘
+                                │ IPC (JSON). Money crosses as decimal strings.
+                                │ Commands are deny-by-default; capabilities/default.json
+                                │ allow-lists exactly nine commands.
+┌───────────────────────────────▼───────────────────────────────────────────────────┐
+│ Rust backend (src-tauri/src)                                                      │
+│   commands   input validation at the boundary, one Mutex<Connection>              │
+│   dashboard  calculated metrics           demo       synthetic data generator      │
+│   ledger     entry validation + posting   reference  organizations, periods       │
+│   money      exact arithmetic             audit      append-only events            │
+│   settings   allow-listed preferences     db         connection, migrations        │
+└───────────────────────────────┬───────────────────────────────────────────────────┘
+                                │ rusqlite (bundled SQLite), parameterized SQL only
+┌───────────────────────────────▼───────────────────────────────────────────────────┐
+│ SQLite file  %APPDATA%\com.financecore.desktop\financecore.sqlite3                │
+│   STRICT tables · composite org-scoped foreign keys · integrity triggers · WAL    │
+└───────────────────────────────────────────────────────────────────────────────────┘
+```
+
+There is no server, no network access, and no background process beyond the desktop app.
+
+## Backend modules
+
+| Module | Responsibility |
+| --- | --- |
+| `money.rs` | `Money` (i64 minor units + `Currency`), checked add/sub/neg/abs, exact parsing, explicit `RoundingPolicy`, largest-remainder allocation, `percent_of`, string serialization |
+| `db.rs` | Opens SQLite with `foreign_keys=ON`, `journal_mode=WAL`, `synchronous=FULL`, `trusted_schema=OFF`; runs embedded migrations; refuses newer or modified schemas; snapshots an existing database (`VACUUM INTO`) before upgrading it |
+| `ledger.rs` | `NewEntry`/`NewLine` validation (≥2 lines, positive amounts, base currency, debits = credits), draft creation, posting with an audit event |
+| `dashboard.rs` | All dashboard figures, computed from posted lines and the adopted budget |
+| `demo.rs` | Deterministic synthetic organizations, posted through `ledger` like real data |
+| `audit.rs` | Append-only audit events |
+| `settings.rs` | Allow-listed keys with per-key validators |
+| `reference.rs` | Organizations, fiscal periods, import batches (read) |
+| `commands.rs` | Tauri commands; validates ids, limits, and string lengths before any query |
+| `error.rs` | `AppError`, serialized to the frontend as `{ kind, message }` |
+
+## Data model
+
+Migration `0001_core_schema.sql` defines the schema; `0002_ledger_integrity.sql` adds integrity triggers.
+
+```
+organizations ─┬─ fiscal_periods
+               ├─ accounts (self-parent)       ├─ departments
+               ├─ funds ── projects            ├─ vendors
+               ├─ imported_files ── import_batches ── source_rows
+               ├─ journal_entries ── journal_lines ─┬→ accounts, departments, funds,
+               │        (→ fiscal_periods,          │  projects, vendors, source_rows
+               │         import_batches, reversal)  │
+               ├─ budget_versions ── budget_lines ──┘
+               └─ audit_events (organization optional)
+app_settings, schema_migrations (application level)
+```
+
+### Organization isolation
+
+Every organization-scoped table has `organization_id` and `UNIQUE (organization_id, id)`. Children reference parents with **composite** foreign keys, e.g. `FOREIGN KEY (organization_id, account_id) REFERENCES accounts (organization_id, id)`. The database therefore rejects a journal line in organization B that points at organization A's account, entry, fund, department, project, vendor, or source row. All queries filter by `organization_id`, and commands verify that a requested period belongs to the requested organization.
+
+### Money storage
+
+`*_minor INTEGER` columns hold minor units (cents) with a `currency_code`. Journal lines use non-negative `debit_minor`/`credit_minor` with a CHECK that exactly one is positive. Budget lines hold a signed amount in the account's normal-balance direction. SQLite `sum()` over integers is exact and raises on overflow; `total()` (floating point) is never used for money, and differences of sums are taken in checked Rust arithmetic because SQLite's `-` operator converts overflow to a float.
+
+### Record provenance
+
+- `imported_files`: one row per distinct file (SHA-256, size, media type).
+- `import_batches`: one processing attempt of a file, with status and counts.
+- `source_rows`: the original row as JSON, with hash and validation result. Original content is immutable (trigger).
+- `journal_entries.origin` is one of `manual`, `imported`, `normalized`, `derived`, `synthetic`; `journal_lines.source_row_id` links a line to the row it came from.
+
+Sprint 001 creates no import records; the import pipeline is planned.
+
+### Integrity rules enforced by the database
+
+| Rule | Mechanism |
+| --- | --- |
+| Entries are created as drafts | `trg_journal_entries_insert_draft_only` |
+| Posting requires ≥2 lines, debits = credits, base currency, open period, date within period | `trg_journal_entries_post_checks` |
+| Posted entries cannot be edited or deleted | `trg_journal_entries_posted_immutable`, `..._posted_no_delete` |
+| Lines of posted entries cannot be added, edited, or deleted | `trg_journal_lines_*_draft_only` |
+| A line carries exactly one positive side | CHECK on `journal_lines` |
+| `posted_at` is set exactly when status is posted | CHECK on `journal_entries` |
+| Budget lines use the base currency | `trg_budget_lines_currency` |
+| One adopted budget per organization and fiscal year | Partial unique index |
+| Source rows keep original content | `trg_source_rows_raw_immutable` |
+| Audit events are append-only | `trg_audit_events_no_update`, `..._no_delete` |
+| Normal balance matches account type; only assets can be cash | CHECKs on `accounts` |
+
+The Rust `ledger` module checks the same rules first to give clear errors.
+
+### Migrations
+
+SQL files are embedded with `include_str!` and listed in `db::MIGRATIONS`. Each is applied in its own transaction and recorded in `schema_migrations` with an FNV-1a checksum (CR characters ignored, so checkouts with CRLF line endings verify identically). On startup FinanceCore refuses to run if the database has a migration it does not know (newer version) or an applied migration whose SQL changed. Before upgrading an existing database it writes `financecore.sqlite3.pre-v{N}-{unix time}.bak` next to it. **Never edit an applied migration; add a new one.**
+
+## Financial calculation conventions
+
+- Revenue = credits − debits on revenue accounts; expense = debits − credits on expense accounts.
+- Favorable variance is positive: revenue above budget, expenses below budget. Change in net assets is treated like revenue.
+- Variance percent = favorable variance ÷ |budget| × 100, rounded half away from zero to one place; shown as "n/a" when the budget is zero.
+- Year to date = fiscal periods 1 through the selected period of the selected fiscal year. Cash and the trial balance include all posted entries dated on or before the period end.
+- Display rounding to whole currency units happens only in the frontend formatter, on strings, half away from zero. Stored and transmitted values are exact.
+
+## Frontend
+
+- `App.tsx` holds shell state (settings, organizations, periods, route) and receives an `Api` object, so tests inject a mock.
+- Navigation is a small discriminated-union `Route`; no router dependency.
+- `lib/money.ts` formats decimal strings without converting them to `number`. ESLint forbids `parseFloat`. Bar widths use a BigInt ratio and are visual only.
+- Design tokens (`styles/tokens.css`) define color, type, spacing, and radius for light and dark themes; components use only tokens.
+- Accessibility: semantic landmarks and headings, `aria-current` navigation, labelled selects, focus-visible outlines, variance direction given in text (screen-reader prefix and sign) as well as color, `prefers-reduced-motion` respected.
+
+## Security model and limitations
+
+Implemented:
+
+- No network code. No telemetry, analytics, auto-update, or external AI calls. No API keys.
+- Tauri: commands are deny-by-default through an app manifest (`build.rs`); the only capability grants the nine FinanceCore commands to the `main` window. No filesystem, shell, HTTP, dialog, or other plugins are installed. Content Security Policy restricts scripts to the bundled app and network connections to Tauri IPC. `freezePrototype` is enabled.
+- All SQL is parameterized. The only formatted SQL fragments are column names chosen from fixed `match` arms in `dashboard.rs`.
+- Command inputs are validated (positive ids, clamped limits, bounded strings, allow-listed settings with validators).
+- `.gitignore` blocks databases, backups, spreadsheets, `.env` files, keys, and CSVs outside `fixtures/`.
+
+Known limitations (not yet addressed):
+
+- **The SQLite database and its backups are not encrypted.** Anyone with access to the Windows user profile can read them.
+- No user accounts, authentication, roles, or segregation of duties. The audit actor is the fixed string `local-user`.
+- Audit-trail immutability is enforced by triggers, which a person with direct file access could drop. There is no cryptographic tamper evidence (e.g., hash chaining).
+- `style-src 'unsafe-inline'` is allowed in the CSP so React can set bar widths through the `style` attribute.
+- The single `Mutex<Connection>` serializes all commands; adequate for one user, not tuned for heavy workloads.
+- Release builds are unsigned; Windows SmartScreen will warn.
+- Multi-currency is rejected rather than supported.
