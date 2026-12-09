@@ -27,7 +27,7 @@ These rules apply to every AI contributor (Claude, ChatGPT, Gemini, and any othe
 - Unbalanced journal entries must never be postable. Posted entries are immutable; corrections are reversing entries.
 - Keep organization data isolated: every organization-scoped table has `organization_id`, composite foreign keys, same-organization triggers (do not rely on `PRAGMA foreign_keys`), and every query filters by organization.
 - Amounts in a line must stay within ±10^15 minor units; aggregate in `i128` (or the split-sum pattern in `dashboard.rs`), never in a single `i64` SQL `sum()` over unbounded data.
-- Financial writes go through APIs that take `&rusqlite::Transaction`, and their audit event must be written in the same transaction (preferably by trigger).
+- Financial writes go through APIs that take `&rusqlite::Transaction`, and their audit event must be written in the same transaction (preferably by trigger). Open write transactions with `db::begin` and finish them with `db::commit`, never `conn.transaction()` / `tx.commit()` directly: `commit` seals the audit chain and content seals.
 - Preserve original imported data. Distinguish imported, normalized, and derived records (`origin`, `source_row_id`).
 - Every dashboard or report figure must be calculated from stored records. Never hard-code a figure that looks calculated.
 

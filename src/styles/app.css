@@ -794,3 +794,25 @@ select {
   justify-content: space-between;
   align-items: center;
 }
+
+/* Audit integrity panel */
+.field-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+}
+.field-stacked input {
+  font-family: var(--font-mono, monospace);
+  width: 100%;
+  max-width: 48rem;
+}
+.inline-form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.inline-form .field-stacked {
+  flex: 1 1 24rem;
+}

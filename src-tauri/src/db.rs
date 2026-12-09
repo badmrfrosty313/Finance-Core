@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
@@ -45,6 +45,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "final_review_hardening",
         sql: include_str!("../migrations/0004_final_review_hardening.sql"),
     },
+    Migration {
+        version: 5,
+        name: "audit_hash_chain",
+        sql: include_str!("../migrations/0005_audit_hash_chain.sql"),
+    },
 ];
 
 pub fn latest_version() -> i64 {
@@ -65,6 +70,7 @@ const VERIFIED_TABLES: &[&str] = &[
     "budget_versions",
     "budget_lines",
     "audit_events",
+    "audit_chain",
     "imported_files",
     "import_batches",
     "source_rows",
@@ -215,7 +221,12 @@ pub fn migrate_with(
             backup_path,
         });
     }
+    let chain_existed = crate::audit::chain_exists(conn)?;
     let tx = conn.transaction()?;
+    // Events already present are sealed before the upgrade adds its own: as
+    // `legacy` when this upgrade introduces the chain, otherwise as `external`
+    // (FinanceCore seals its own events before committing, so unsealed ones
+    // were written by another program).
     let mut applied = Vec::with_capacity(pending.len());
     for migration in &pending {
         tx.execute_batch(migration.sql)?;
@@ -227,6 +238,22 @@ pub fn migrate_with(
         applied.push(migration.version);
     }
     let to_version = current_version(&tx)?;
+    crate::audit::seal(
+        &tx,
+        if chain_existed {
+            crate::audit::Provenance::External
+        } else {
+            crate::audit::Provenance::Legacy
+        },
+    )?;
+    crate::content_seal::seal_new(
+        &tx,
+        if chain_existed {
+            crate::content_seal::Occasion::Outside
+        } else {
+            crate::content_seal::Occasion::Upgrade
+        },
+    )?;
     let has_audit: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_events'",
@@ -256,7 +283,7 @@ pub fn migrate_with(
             },
         )?;
     }
-    tx.commit()?;
+    commit(tx)?;
     Ok(MigrationReport {
         from_version,
         to_version,
@@ -286,13 +313,40 @@ pub fn open_and_migrate_with(
         backup = Some(target);
     }
     match migrate_with(&mut conn, migrations, backup.as_deref()) {
-        Ok(report) => Ok((conn, report)),
+        Ok(report) => {
+            // Label (and seal) any events another program wrote since the
+            // last run, so they are visible as external from now on.
+            commit(begin(&mut conn)?)?;
+            Ok((conn, report))
+        }
         Err(err) => Err(AppError::MigrationFailed {
             reason: err.to_string(),
             version: existing_version,
             backup_path: backup.map(|p| p.to_string_lossy().into_owned()),
         }),
     }
+}
+
+/// Begin a FinanceCore write transaction. Audit events that are unsealed at
+/// this point were not written by FinanceCore; they are sealed first, as
+/// `external`, so they stay identifiable.
+pub fn begin(conn: &mut Connection) -> AppResult<Transaction<'_>> {
+    let tx = conn.transaction()?;
+    crate::audit::seal(&tx, crate::audit::Provenance::External)?;
+    // Entries posted or budgets adopted by another program get a content seal
+    // flagged as such, so they too stay identifiable.
+    crate::content_seal::seal_new(&tx, crate::content_seal::Occasion::Outside)?;
+    Ok(tx)
+}
+
+/// Seal what the transaction posted or adopted (content seals) and all of its
+/// audit events (hash chain), then commit. The seals and the change are
+/// committed together or not at all.
+pub fn commit(tx: Transaction<'_>) -> AppResult<()> {
+    crate::content_seal::seal_new(&tx, crate::content_seal::Occasion::App)?;
+    crate::audit::seal(&tx, crate::audit::Provenance::App)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Check that `backup` is a sound, complete copy of the database open on `source`:
@@ -339,6 +393,15 @@ pub fn verify_backup(source: &Connection, backup: &Path) -> AppResult<()> {
         let b: i64 = copy.query_row(&sql, [], |r| r.get(0))?;
         if a != b {
             return Err(fail(format!("{table} has {b} rows, expected {a}")));
+        }
+    }
+    if crate::audit::chain_exists(source)? {
+        let (a, b) = (
+            crate::audit::verify_chain(source)?.checkpoint,
+            crate::audit::verify_chain(&copy)?.checkpoint,
+        );
+        if a != b {
+            return Err(fail(format!("audit chain head is {b:?}, expected {a:?}")));
         }
     }
     Ok(())

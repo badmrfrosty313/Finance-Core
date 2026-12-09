@@ -18,6 +18,7 @@ pub mod audit;
 pub mod budget;
 pub mod calendar;
 pub mod commands;
+pub mod content_seal;
 pub mod dashboard;
 pub mod db;
 pub mod demo;
@@ -79,6 +80,7 @@ pub fn run() {
             commands::list_import_batches,
             commands::get_settings,
             commands::update_setting,
+            commands::verify_audit_checkpoint,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FinanceCore");

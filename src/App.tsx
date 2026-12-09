@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { BackendUnavailableError, errorMessage, tauriApi, type Api } from "./lib/api";
+import { AuditChainNotice } from "./components/AuditIntegrity";
 import { parseId } from "./lib/ids";
 import { findModule } from "./lib/modules";
 import type { Route } from "./lib/navigation";
@@ -233,6 +234,7 @@ export function App({ api = tauriApi }: { api?: Api }) {
     case "settings":
       content = (
         <SettingsView
+          api={api}
           theme={settings.theme}
           onThemeChange={(theme) => {
             saveSetting("theme", theme);
@@ -273,6 +275,11 @@ export function App({ api = tauriApi }: { api?: Api }) {
             saveSetting("theme", resolvedTheme === "dark" ? "light" : "dark");
           }}
         />
+        {appInfo?.auditChain.status === "broken" ? (
+          <div className="setting-error">
+            <AuditChainNotice report={appInfo.auditChain} />
+          </div>
+        ) : null}
         {settingError ? (
           <div className="notice notice-error setting-error" role="alert">
             <div>

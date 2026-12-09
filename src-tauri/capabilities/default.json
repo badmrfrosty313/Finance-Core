@@ -12,6 +12,7 @@
     "allow-list-audit-events",
     "allow-list-import-batches",
     "allow-get-settings",
-    "allow-update-setting"
+    "allow-update-setting",
+    "allow-verify-audit-checkpoint"
   ]
 }

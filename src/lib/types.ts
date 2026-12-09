@@ -96,6 +96,8 @@ export interface AuditEventDto {
   entityType: string | null;
   entityId: number | null;
   detail: unknown;
+  /** Who wrote the event, once sealed into the audit chain; null if not sealed yet. */
+  provenance: "app" | "legacy" | "external" | null;
 }
 
 export interface ImportBatchDto {
@@ -122,6 +124,33 @@ export interface AppInfoDto {
   latestSchemaVersion: number;
   migration: MigrationReport | null;
   sqliteVersion: string;
+  auditChain: AuditChainReport;
+}
+
+/** Result of recomputing the audit hash chain (backend `audit::verify_chain`). */
+export interface AuditChainReport {
+  /** verified: all sealed by FinanceCore, all hashes correct. attention: hashes correct, but
+   * some events were written by another program. broken: sealed history was altered. */
+  status: "verified" | "attention" | "broken";
+  events: number;
+  app: number;
+  legacy: number;
+  external: number;
+  unsealed: number;
+  /** Posted entries and adopted budgets whose content seal matches the current rows. */
+  recordsSealed: number;
+  /** Of those, records posted or adopted by another program. */
+  recordsOutside: number;
+  /** Posted entries and adopted budgets without a content seal yet. */
+  recordsUnsealed: number;
+  /** "<event id>:<hash>" of the newest sealed event; record it outside this computer. */
+  checkpoint: string | null;
+  problem: string | null;
+}
+
+export interface CheckpointResult {
+  matches: boolean;
+  message: string;
 }
 
 export interface DemoLoadReport {

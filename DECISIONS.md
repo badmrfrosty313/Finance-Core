@@ -41,7 +41,7 @@ Format: context, decision, consequences. Status is Accepted unless noted. New de
 ## ADR-007 — Deny-by-default Tauri commands
 
 - **Context:** The brief requires restrictive Tauri permissions.
-- **Decision:** `build.rs` declares an app manifest, which makes every app command require an explicit permission. `capabilities/default.json` grants only the nine FinanceCore commands to the `main` window. No Tauri plugins are installed. A strict CSP is configured.
+- **Decision:** `build.rs` declares an app manifest, which makes every app command require an explicit permission. `capabilities/default.json` grants only the FinanceCore commands (ten since ADR-019) to the `main` window. No Tauri plugins are installed. A strict CSP is configured.
 - **Consequences:** Adding a command requires touching three places (command, `build.rs`, capability), which is deliberate.
 
 ## ADR-008 — No UI framework, router, state library, or chart library
@@ -72,7 +72,7 @@ Format: context, decision, consequences. Status is Accepted unless noted. New de
 
 - **Context:** The Sprint 001 review showed that `INSERT OR REPLACE` deleted posted rows without firing DELETE triggers, and that organization isolation relied on `PRAGMA foreign_keys`, which is per connection and off by default in SQLite.
 - **Decision:** Migration 0003 adds BEFORE INSERT guards that refuse an existing primary key or natural key on every protected table (so REPLACE never reaches its delete step), same-organization triggers that duplicate the composite foreign keys, and delete guards for referenced rows. FinanceCore's own connections additionally enable `recursive_triggers`. The integrity rules hold for any writer using the SQLite library, whatever its pragmas.
-- **Consequences:** 78 triggers after 0003 (98 after 0004, ADR-018); trigger logic must stay in sync with Rust validation (both are tested, including from a connection with protections off). A person who can open the file can still drop triggers; that requires tamper evidence (not implemented; see limitations).
+- **Consequences:** 78 triggers after 0003 (98 after 0004, ADR-018); trigger logic must stay in sync with Rust validation (both are tested, including from a connection with protections off). A person who can open the file can still drop triggers; ADR-019 makes such changes detectable.
 
 ## ADR-013 — 128-bit aggregates and a per-line ceiling
 
@@ -109,3 +109,19 @@ Format: context, decision, consequences. Status is Accepted unless noted. New de
 - **Context:** The final review of migration 0003 found three gaps. (R1) Unique-index conflicts that `REPLACE` resolves by deleting a row were guarded for primary and natural keys but not for the partial unique index on adopted budgets: `UPDATE OR REPLACE` adopting a second version deleted the adopted one and orphaned its lines. (R2) The id ceiling ran in BEFORE INSERT, where an automatically assigned id is not yet known. (R3) Posting and status-change timestamps came from the writer and were copied into the audit trail unchecked.
 - **Decision:** Migration 0004, not an edit to 0003, because 0003 may already be applied to databases and its checksum is recorded. It adds: a guard that refuses adopting a budget while another version of the same year is adopted; a guard on the budget-line cell index; AFTER INSERT id-ceiling checks on all 15 protected tables; and checks that `posted_at`, period `status_changed_at`/`locked_at` and budget `status_changed_at` are UTC timestamps in FinanceCore's format (`YYYY-MM-DDTHH:MM:SS.SSSZ`) within five minutes of the database clock.
 - **Consequences:** Every unique index on a protected table is now either covered by a guard or, where a collision would hit a posted or adopted row, refused by an earlier rule. Audit times for these events follow the machine clock; someone who changes the system clock can still choose them, which is recorded as a limitation. Writers must use the database clock (`db::now`), as the Rust APIs already did.
+
+## ADR-019 — Tamper evidence: hash-chained audit trail and content seals
+
+- **Context:** Triggers stop every writer that uses SQLite normally, but anyone with the database file can drop them and change anything, including the audit trail. The product owner approved adding tamper evidence (2026-12-09).
+- **Decision:**
+  - *Hash chain.* Migration 0005 adds `audit_chain`: one row per audit event with `hash = SHA-256(domain tag, length-prefixed event fields, provenance, prev_hash)`, the first `prev_hash` being 64 zeros. SQLite has no SHA-256, so Rust computes hashes (`audit::seal`) and verifies them (`audit::verify_chain`). The database enforces what it can without hashing: chain rows are append-only and must seal the oldest unsealed event and link to the current head; audit events can only be appended with increasing ids.
+  - *Sealing in the same transaction.* All FinanceCore writes go through `db::begin` / `db::commit`. `commit` seals the transaction's events (provenance `app`) before committing. `begin` first seals any events it finds unsealed as `external`: since FinanceCore always seals its own, those were written by another program, and they stay labelled permanently. Startup does the same. On the upgrade that introduces the chain, existing events are sealed as `legacy`.
+  - *Content seals.* The chain alone says nothing about ledger rows. When an entry is posted or a budget adopted, `content_seal` records a SHA-256 fingerprint of the entry or version, its lines, and the classification of what they reference (account code, type, normal balance and cash flag; period year, number and dates; fund restriction; base currency) as an audit event, which the chain then seals. Verification recomputes every fingerprint. Records posted or adopted by another program get a seal flagged `changedOutsideFinanceCore`.
+  - *Checkpoints.* `"<event id>:<hash>"` of the chain head is shown in Settings. Recorded outside the computer, it can later be checked (`verify_audit_checkpoint`, the tenth command), which proves the history up to that event is unchanged even if someone rebuilt the whole chain.
+  - *Visibility.* Status `verified`, `attention` (hashes intact, but events or records from another program) or `broken`, recomputed on startup and whenever the Audit or Settings page opens. A broken chain shows a banner in every view.
+  - `sha2` 0.11.3 (RustSec-audited, already in the tree through Tauri) becomes a direct dependency.
+- **Consequences:**
+  - Editing, deleting or inserting a sealed audit event, a chain row, a posted entry or line, an adopted budget line, or the classification those depend on, is detected and named.
+  - **Not prevented, and not detected by the chain alone:** someone with the file who rewrites history *and* recomputes the entire chain with this (public) algorithm. Only a checkpoint recorded outside the database exposes that. Deleting the newest events together with their seals is likewise caught only by a checkpoint taken after them.
+  - Names and descriptions of reference data, and period and budget status, are not covered by content seals; they may legitimately change, and status changes have their own audited lifecycle.
+  - Each posting writes two audit events (the posting and its content seal). Verification is linear in the size of the books: about 0.6 s for 20,000 entries (VALIDATION.md); a much larger ledger would need incremental verification.

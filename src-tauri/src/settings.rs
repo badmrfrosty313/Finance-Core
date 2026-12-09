@@ -60,7 +60,7 @@ pub fn update(conn: &mut Connection, key: &str, value: &str) -> AppResult<()> {
             "invalid value for setting '{key}'"
         )));
     }
-    let tx = conn.transaction()?;
+    let tx = db::begin(conn)?;
     let now = db::now(&tx)?;
     tx.execute(
         "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
@@ -78,6 +78,6 @@ pub fn update(conn: &mut Connection, key: &str, value: &str) -> AppResult<()> {
             detail: serde_json::json!({ "key": key, "value": value }),
         },
     )?;
-    tx.commit()?;
+    db::commit(tx)?;
     Ok(())
 }

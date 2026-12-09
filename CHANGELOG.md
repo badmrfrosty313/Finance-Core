@@ -20,7 +20,15 @@ Resolves the ten findings of the Sprint 001 adversarial review, two further find
 - Migration 0004 (final review): adopting a second budget for a year can no longer delete the adopted one through `UPDATE OR REPLACE`; budget-line cell collisions are refused; automatically assigned ids are checked against the 2^53 − 1 ceiling; posting and status-change timestamps must be the current UTC time in FinanceCore's format.
 - Ids at or above 2^53 − 1 are refused by the database and by commands.
 
+### Tamper evidence
+
+- Migration 0005: the audit trail is SHA-256 hash-chained; every FinanceCore transaction seals its events before committing. Events written by another program are sealed as `external` and labelled in the Audit view.
+- Content seals: a SHA-256 fingerprint of each posted entry and adopted budget (with the classification it depends on) is recorded in the chain and recomputed on verification, so direct edits to the books are detected.
+- Settings → Audit trail integrity: status, counts, the current checkpoint, and a check for recorded checkpoints (new command `verify_audit_checkpoint`). A broken chain shows a banner in every view.
+
 ### Changed
+
+- Period and budget transitions in quick succession get strictly increasing timestamps (CI fix).
 
 - Fiscal periods: explicit lifecycle open → closed → locked, reopen with a reason; every transition records who, when and why. Closing is refused while drafts exist in the period.
 - Budget versions are created as drafts and adopted/archived through an attributed, audited transition; lines can change only while draft.

@@ -3,6 +3,7 @@ import type {
   ApiError,
   AppInfoDto,
   AuditEventDto,
+  CheckpointResult,
   DashboardDto,
   DemoLoadReport,
   FiscalPeriodDto,
@@ -22,6 +23,7 @@ export interface Api {
   listImportBatches(organizationId: number): Promise<ImportBatchDto[]>;
   getSettings(): Promise<Settings>;
   updateSetting(key: keyof Settings, value: string): Promise<void>;
+  verifyAuditCheckpoint(checkpoint: string): Promise<CheckpointResult>;
 }
 
 export class BackendUnavailableError extends Error {
@@ -50,6 +52,7 @@ export const tauriApi: Api = {
   listImportBatches: (organizationId) => call("list_import_batches", { organizationId }),
   getSettings: () => call("get_settings"),
   updateSetting: (key, value) => call("update_setting", { key, value }),
+  verifyAuditCheckpoint: (checkpoint) => call("verify_audit_checkpoint", { checkpoint }),
 };
 
 function isApiError(value: unknown): value is ApiError {

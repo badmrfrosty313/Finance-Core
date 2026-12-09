@@ -9,6 +9,7 @@ FinanceCore is a local-first financial intelligence desktop application for Wind
 - Desktop shell with collapsible sidebar, organization and reporting-period selectors, light/dark/system themes, settings, an import center (history only), and an audit activity view.
 - SQLite database with versioned, checksummed migrations, created in the Windows app-data folder on first launch.
 - A general ledger in which unbalanced, single-line, foreign-currency, out-of-period, or closed-period entries cannot be posted, and posted entries cannot be changed, replaced, or deleted. The database enforces these rules itself, for any connection, including against `INSERT OR REPLACE` and connections with foreign keys off. Reference data that history depends on (base currency, account classification, period dates) is frozen once used. Every posting and period or budget transition writes its audit event in the same statement.
+- Tamper evidence: a SHA-256 hash-chained audit trail and content seals on every posted entry and adopted budget, verified at startup, with checkpoints you can record elsewhere.
 - Upgrades run in one transaction after a verified backup; a failed upgrade changes nothing and is explained in the window.
 - Exact monetary arithmetic in Rust (integer minor units, 128-bit totals, checked operations, explicit rounding, no binary floating point). Each line is limited to 10^15 minor units.
 - Two clearly labeled synthetic nonprofit organizations with a year of balanced journal entries and an adopted budget.
@@ -62,7 +63,7 @@ Results from the latest run are recorded in [VALIDATION.md](VALIDATION.md).
 
 - Data is stored only in a local SQLite file: `%APPDATA%\com.financecore.desktop\financecore.sqlite3` by default. Set `FINANCECORE_DB_PATH` to use another file (see `.env.example`).
 - No telemetry, analytics, network requests, accounts, API keys, or AI services.
-- The database is **not encrypted** in this version, and a person with access to the file can bypass the database's integrity rules (there is no tamper evidence yet). See [ARCHITECTURE.md](ARCHITECTURE.md#security-model-and-limitations).
+- The database is **not encrypted** in this version. A person with access to the file can bypass the database's integrity rules, but the changes are detected: the audit trail is hash-chained, every posted entry and adopted budget is sealed, and Settings → Audit trail integrity shows the result and a checkpoint to record outside the computer. See [ARCHITECTURE.md](ARCHITECTURE.md#security-model-and-limitations).
 - Never commit real financial data. `.gitignore` blocks database files, spreadsheets, and CSVs outside `fixtures/` folders.
 
 ## Repository layout

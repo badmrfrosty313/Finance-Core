@@ -143,9 +143,9 @@ pub fn load(conn: &mut Connection, actor: &str) -> AppResult<DemoLoadReport> {
             report.already_present.push(profile.name.to_owned());
             continue;
         }
-        let tx = conn.transaction()?;
+        let tx = db::begin(conn)?;
         seed_organization(&tx, profile, actor)?;
-        tx.commit()?;
+        db::commit(tx)?;
         report.created.push(profile.name.to_owned());
     }
     Ok(report)

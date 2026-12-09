@@ -181,3 +181,34 @@ All of these values matched the application's output exactly.
 | GitHub Actions on b76a3b9 | Backend failed: 2 tests refused a second period transition in the same millisecond (see HANDOFF.md, "CI fix after the final review") |
 | New test `back_to_back_lifecycle_changes_get_distinct_ordered_timestamps` | Fails without the fix, passes with it |
 | `cargo fmt`, `cargo clippy --all-targets -D warnings`, `cargo test --locked` | Pass — 26 unit + 30 regression + 18 integration = 74 |
+
+## Tamper evidence (2026-12-09)
+
+Executed on Windows 11, Rust 1.100.1, after adding migration 0005 and content seals (HANDOFF.md §13, ADR-019).
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --check`, `cargo clippy --locked --all-targets -D warnings` | Pass |
+| `cargo test --locked` | Pass — 26 unit + 13 audit chain + 30 regression + 18 integration = 87 |
+| Prettier, ESLint, `tsc` | Pass |
+| Vitest | Pass — 30 tests |
+| `cargo audit` / `npm audit` | 0 vulnerabilities (1 allowed `cargo audit` warning, unchanged) |
+| Mutation: hash comparison in `verify_chain` disabled | `an_edited_event_breaks_the_chain` fails |
+| Mutation: digest comparison in `content_seal::verify` disabled | ledger and budget tamper tests fail |
+| Tamper scenarios detected (triggers dropped first) | edited, deleted and inserted audit events; edited chain rows; full chain rebuild (via checkpoint only); changed amount, date, account, account code; deleted line; deleted entry; changed adopted budget line |
+| Writes by another program | labelled `external` / `changedOutsideFinanceCore`; status `attention` |
+| Upgrade of the v0.1.0 fixture | 356 events sealed `legacy`, 350 entries + 2 budgets sealed at upgrade; `verified` |
+| Independent verifier (Python, from the ADR description only) | agrees with the app on the upgraded fixture |
+| Release app, manual (before content seals were added) | Settings shows Verified and confirms its checkpoint; after editing event #200 in the file, the app opens with "Audit trail tampering detected" naming #200 |
+| Final installers | MSI 2.39 MiB, NSIS 1.79 MiB. NSIS silent install exit 0; two launches on a copy of the v0.1.0 fixture: schema 5, `integrity_check` ok, 102 triggers, 356 legacy + 353 app events, 352 content seals, 0 unsealed; independent verifier agrees (head `709:8a4620fc…`); silent uninstall exit 0 |
+| Not run | A manual UI pass of ledger-line tampering in the final build (covered by the Rust tests); the independent Python verifier checks the chain, not content seals |
+
+Performance, release build, synthetic ledger of 20,000 posted two-line entries (40,001 audit events):
+
+| Operation | Time |
+| --- | --- |
+| Full verification (startup, Audit and Settings pages) | 0.52–0.65 s |
+| One posting, including sealing | ~60 ms |
+| Posting and sealing all 20,000 in one transaction | 29 s |
+
+The speed test found that the first version of the chain-order rule searched the whole audit trail for every seal (quadratic: a 20,000-entry run did not finish) and that per-record verification took 2.5 s; both were fixed before commit (primary-key lookups; one ordered pass over the ledger).

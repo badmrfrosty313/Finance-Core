@@ -30,9 +30,10 @@ fn in_tx<T>(
     conn: &mut Connection,
     f: impl FnOnce(&Transaction<'_>) -> AppResult<T>,
 ) -> AppResult<T> {
-    let tx = conn.transaction()?;
+    // The application's own transaction boundaries: seal audit events on commit.
+    let tx = db::begin(conn)?;
     let value = f(&tx)?;
-    tx.commit()?;
+    db::commit(tx)?;
     Ok(value)
 }
 
@@ -1106,8 +1107,8 @@ fn f8_reversals_must_mirror_a_posted_entry_once() {
     assert!(d.summary.revenue_ytd.actual.is_zero());
     assert!(d.summary.cash_balance.is_zero());
     assert_eq!(
-        text(&conn, "SELECT action FROM audit_events WHERE entity_id = ?1 AND entity_type = 'journal_entry'", params![rev]),
-        "journal_entry.reversal_posted"
+        text(&conn, "SELECT group_concat(action, ',') FROM (SELECT action FROM audit_events WHERE entity_id = ?1 AND entity_type = 'journal_entry' ORDER BY id)", params![rev]),
+        "journal_entry.reversal_posted,journal_entry.content_sealed"
     );
     // Only once.
     assert!(in_tx(&mut conn, |tx| ledger::reverse(
@@ -1185,8 +1186,8 @@ fn f9_upgrading_the_v0_1_0_database_preserves_everything() {
     assert_eq!(before.2, 2, "fixture is a v0.1.0 (schema 2) database");
 
     let (mut conn, report) = db::open_and_migrate(&path).unwrap();
-    assert_eq!((report.from_version, report.to_version), (2, 4));
-    assert_eq!(report.applied, vec![3, 4]);
+    assert_eq!((report.from_version, report.to_version), (2, 5));
+    assert_eq!(report.applied, vec![3, 4, 5]);
     let backup = PathBuf::from(report.backup_path.expect("backup"));
     assert!(backup.exists());
 
@@ -1197,8 +1198,8 @@ fn f9_upgrading_the_v0_1_0_database_preserves_everything() {
     );
     assert_eq!(
         scalar(&conn, "SELECT count(*) FROM audit_events", []),
-        before.1 + 1,
-        "exactly one new event: the migration itself"
+        before.1 + 352 + 1,
+        "new events: a content seal for each of the 350 posted entries and 2 adopted budgets, and the migration itself"
     );
     assert_eq!(
         text(&conn, "SELECT json_extract(detail_json, '$.backupFile') FROM audit_events WHERE action = 'database.migrated' ORDER BY id DESC LIMIT 1", []),
@@ -1320,7 +1321,7 @@ fn f9_a_failed_upgrade_changes_nothing_and_the_backup_restores() {
     let backup = PathBuf::from(backup_path.clone().expect("backup taken"));
     std::fs::copy(&backup, &path).unwrap();
     let (conn, report) = db::open_and_migrate(&path).unwrap();
-    assert_eq!(report.to_version, 4);
+    assert_eq!(report.to_version, 5);
     assert_eq!(
         hcs_full_year(&conn).summary.revenue_ytd.actual.to_string(),
         "992575.00"
@@ -1754,6 +1755,7 @@ fn r3_audit_timestamps_must_be_current_and_well_formed() {
         .query_row(
             "SELECT e.posted_at, a.occurred_at FROM journal_entries e
              JOIN audit_events a ON a.entity_type = 'journal_entry' AND a.entity_id = e.id
+                              AND a.action = 'journal_entry.posted'
              WHERE e.id = ?1",
             params![draft],
             |r| Ok((r.get(0)?, r.get(1)?)),

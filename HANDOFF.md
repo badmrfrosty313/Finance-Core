@@ -47,7 +47,7 @@ Recorded as ADR-001 to ADR-011 in DECISIONS.md. The most consequential:
 ## 4. Dependencies introduced
 
 Runtime (frontend): `react` 19.3.1, `react-dom` 19.3.1, `@tauri-apps/api` 2.13.0.
-Runtime (Rust): `tauri` 2.13, `serde` 1.0, `serde_json` 1.0, `rusqlite` 0.43 (`bundled`), `rust_decimal` 1.43, `thiserror` 2.0. Build: `tauri-build` 2.8. Dev: `tempfile` 3.27.
+Runtime (Rust): `tauri` 2.13, `serde` 1.0, `serde_json` 1.0, `rusqlite` 0.43 (`bundled`), `rust_decimal` 1.43, `thiserror` 2.0, `sha2` 0.11 (added in §13; already in the tree through Tauri). Build: `tauri-build` 2.8. Dev: `tempfile` 3.27.
 Dev (frontend): `@tauri-apps/cli`, `vite` 8.4, `@vitejs/plugin-react` 6.3, `typescript` 6.0.3, `vitest` 5.1, `jsdom` 31, `@testing-library/{react,dom,jest-dom,user-event}`, `eslint` 10, `@eslint/js`, `typescript-eslint` 8.75, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`, `globals`, `prettier` 3.10, `@types/{react,react-dom,node}`.
 All versions are pinned exactly in `package.json`.
 
@@ -73,7 +73,7 @@ Superseded by the Sprint 001.1 run in §11 and VALIDATION.md.
 
 1. **Database not encrypted** at rest; backups (`*.pre-v*.bak`) sit beside it, also unencrypted.
 2. **No authentication or roles.** Audit actor is always `local-user` (or `system`). No segregation of duties.
-3. Integrity and audit immutability rely on triggers; no hash chaining. Someone with file access can drop triggers and alter data, and any writer can insert a forged audit event.
+3. Integrity and audit immutability rely on triggers. Someone with file access can still drop triggers and alter data, but since §13 that is detected (hash-chained audit trail, content seals). Rewriting history *and* recomputing the whole chain is caught only by a checkpoint recorded outside the database; events or postings written by another program are labelled but their content cannot be checked.
 4. **File import not implemented.** Provenance tables exist but are unused.
 5. No journal-entry browser, no manual entry UI, no reversing-entry UI, no period close/lock or budget adopt UI (Rust APIs `periods::{close, reopen, lock}` and `budget::{adopt, archive}` exist and are tested).
 6. Multi-currency is rejected, not supported. Only seven currencies are recognized.
@@ -150,7 +150,7 @@ Results for b9d3640 (see §12 for the current figures). Frontend: format, lint, 
 
 ### Remaining limitations (as of b9d3640; current list in §12)
 
-1. **No tamper evidence.** Anyone who can open the file can drop triggers and change anything; audit events can be inserted (forged) by any writer. A hash chain or signed log is not implemented.
+1. **No tamper evidence.** Anyone who can open the file can drop triggers and change anything; audit events can be inserted (forged) by any writer. A hash chain or signed log is not implemented. *(Addressed in §13, ADR-019.)*
 2. Database and backups are not encrypted.
 3. Draft deletion is audited with actor `system`; import batch transitions are not audited (no importer yet).
 4. Period, budget and reversal operations have Rust APIs but no UI.
@@ -183,7 +183,7 @@ Rust 73 tests pass (26 unit, 29 regression, 18 integration); frontend 27 pass; f
 
 ### Remaining limitations
 
-1. **No tamper evidence.** Anyone with access to the file can drop triggers and change anything; any writer can insert a forged audit event. A hash chain or signed log needs a product decision (it is a security-architecture change).
+1. **No tamper evidence.** Anyone with access to the file can drop triggers and change anything; any writer can insert a forged audit event. A hash chain or signed log needs a product decision (it is a security-architecture change). *(Approved and added in §13, ADR-019.)*
 2. Database and backups are not encrypted.
 3. Audit times follow the machine clock.
 4. Draft deletion is audited as `system`; import batch transitions are not audited (no importer yet).
@@ -200,3 +200,19 @@ No known integrity bypass remains for a writer that uses SQLite normally (any pr
 ### CI fix after the final review
 
 CI on b76a3b9 failed in `f2_period_lifecycle_is_explicit_and_audited` and `r3_audit_timestamps_must_be_current_and_well_formed`: on the faster CI runner, two period transitions (close then reopen, close then lock) happened in the same millisecond, and the database correctly refused the second because each status change needs a new timestamp. This was a real product bug, not a flaky test: two legitimate changes in quick succession were refused. Period and budget transitions now take `db::next_timestamp`, the current time or the previous change's time plus 1 ms, whichever is later. No trigger or assertion was relaxed. Regression test: `back_to_back_lifecycle_changes_get_distinct_ordered_timestamps` (52 back-to-back period transitions plus a budget adopt-and-archive in one transaction), shown to fail without the fix.
+
+## 13. Tamper evidence (approved 2026-12-09)
+
+The product owner approved adding tamper evidence before merge ("Add it now"). Design and limits: ADR-019; layout: ARCHITECTURE.md "Tamper evidence".
+
+**What changed**
+
+- Migration 0005: `audit_chain` (SHA-256 seal per audit event, linked to the previous one), with database-enforced append-only ordering for chain rows and audit events; index on `audit_events(entity_type, entity_id, action)`.
+- `db::begin` / `db::commit` wrap every FinanceCore write. `commit` writes content seals for anything posted or adopted, then seals all new audit events, in the same transaction. `begin` and startup seal anything found unsealed as `external` (written by another program).
+- Content seals (`content_seal.rs`): SHA-256 of each posted entry and adopted budget version with its lines and the classification they depend on (account code, type, normal balance, cash flag; period; fund restriction; base currency).
+- Upgrading seals existing events as `legacy` and existing postings with `sealedAtUpgrade` (the v0.1.0 fixture: 356 legacy events, 352 content seals).
+- `AppInfo.auditChain` reports `verified` / `attention` / `broken`; new command `verify_audit_checkpoint` (ten commands). UI: Settings → Audit trail integrity (status, counts, checkpoint, checkpoint check); Audit view badges for events written outside FinanceCore; a banner in every view if the chain is broken.
+
+**What it does not do** — it detects, it does not prevent. Someone with the file who rewrites history and recomputes the entire chain is detected only by a checkpoint recorded elsewhere; deleting the newest events with their seals likewise. Reference-data names and period/budget status are outside content seals. Postings now write two audit events each.
+
+**Rules for future work** — open write transactions only with `db::begin` and finish with `db::commit` (AGENTS.md). Never edit migration 0005 once merged.

@@ -76,6 +76,8 @@ pub struct AppInfoDto {
     pub latest_schema_version: i64,
     pub migration: Option<MigrationReport>,
     pub sqlite_version: &'static str,
+    /// Recomputed on every call.
+    pub audit_chain: audit::ChainReport,
 }
 
 #[tauri::command]
@@ -88,7 +90,20 @@ pub fn app_info(state: State<'_, AppState>) -> AppResult<AppInfoDto> {
         latest_schema_version: db::latest_version(),
         migration: state.migration.clone(),
         sqlite_version: rusqlite::version(),
+        audit_chain: audit::verify_chain(&conn)?,
     })
+}
+
+/// Check an audit checkpoint (`"<event id>:<hash>"`) recorded earlier.
+#[tauri::command]
+pub fn verify_audit_checkpoint(
+    state: State<'_, AppState>,
+    checkpoint: String,
+) -> AppResult<audit::CheckpointResult> {
+    if checkpoint.len() > 100 {
+        return Err(AppError::validation("checkpoint is too long"));
+    }
+    audit::verify_checkpoint(&*state.conn()?, &checkpoint)
 }
 
 #[tauri::command]

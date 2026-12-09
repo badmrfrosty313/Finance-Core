@@ -29,9 +29,10 @@ fn in_tx<T>(
     conn: &mut Connection,
     f: impl FnOnce(&Transaction<'_>) -> AppResult<T>,
 ) -> AppResult<T> {
-    let tx = conn.transaction()?;
+    // The application's own transaction boundaries: seal audit events on commit.
+    let tx = db::begin(conn)?;
     let value = f(&tx)?;
-    tx.commit()?;
+    db::commit(tx)?;
     Ok(value)
 }
 
@@ -193,7 +194,7 @@ fn upgrading_an_existing_file_creates_a_backup_first() {
     }
     let (conn, report) = db::open_and_migrate(&path).unwrap();
     assert_eq!(report.from_version, 1);
-    assert_eq!(report.applied, vec![2, 3, 4]);
+    assert_eq!(report.applied, vec![2, 3, 4, 5]);
     let backup = report.backup_path.expect("backup created");
     assert!(std::path::Path::new(&backup).exists());
     assert_eq!(db::current_version(&conn).unwrap(), db::latest_version());

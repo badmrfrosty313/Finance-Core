@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "list_import_batches",
     "get_settings",
     "update_setting",
+    "verify_audit_checkpoint",
 ];
 
 fn main() {

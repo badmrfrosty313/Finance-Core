@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { errorMessage, type Api } from "../lib/api";
 import type { AuditEventDto } from "../lib/types";
-import { EmptyState, ErrorNotice, Panel } from "../components/ui";
+import { AuditChainNotice } from "../components/AuditIntegrity";
+import { useAuditChain } from "../lib/useAuditChain";
+import { Badge, EmptyState, ErrorNotice, Panel } from "../components/ui";
 
 function describe(event: AuditEventDto): string {
   if (event.entityType && event.entityId !== null) return `${event.entityType} #${event.entityId}`;
@@ -15,6 +17,7 @@ export function AuditView({ api, organizationId }: { api: Api; organizationId: n
   const [events, setEvents] = useState<AuditEventDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [action, setAction] = useState<string>("");
+  const chain = useAuditChain(api);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,6 +60,7 @@ export function AuditView({ api, organizationId }: { api: Api; organizationId: n
         </label>
       }
     >
+      <AuditChainNotice report={chain.report} />
       {error ? <ErrorNotice title="Audit trail unavailable" message={error} /> : null}
       {events && visible.length === 0 ? <EmptyState title="No audit events" /> : null}
       {visible.length > 0 ? (
@@ -76,6 +80,18 @@ export function AuditView({ api, organizationId }: { api: Api; organizationId: n
                 <td className="numeric nowrap">{e.occurredAt.replace("T", " ").replace("Z", "")}</td>
                 <td>
                   <code>{e.action}</code>
+                  {e.provenance === "external" ? (
+                    <>
+                      {" "}
+                      <Badge tone="negative">Written outside FinanceCore</Badge>
+                    </>
+                  ) : null}
+                  {e.provenance === null ? (
+                    <>
+                      {" "}
+                      <Badge tone="warning">Not sealed</Badge>
+                    </>
+                  ) : null}
                 </td>
                 <td>{e.actor}</td>
                 <td>{e.organizationName ?? "Application"}</td>

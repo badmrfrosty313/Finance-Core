@@ -1,4 +1,6 @@
 import type { AppInfoDto, ThemeSetting } from "../lib/types";
+import type { Api } from "../lib/api";
+import { AuditIntegrityPanel } from "../components/AuditIntegrity";
 import { Badge, Panel } from "../components/ui";
 
 const THEMES: { value: ThemeSetting; label: string }[] = [
@@ -8,6 +10,7 @@ const THEMES: { value: ThemeSetting; label: string }[] = [
 ];
 
 export function SettingsView({
+  api,
   theme,
   onThemeChange,
   appInfo,
@@ -15,6 +18,7 @@ export function SettingsView({
   loadingDemo,
   demoMessage,
 }: {
+  api: Api;
   theme: ThemeSetting;
   onThemeChange: (theme: ThemeSetting) => void;
   appInfo: AppInfoDto | null;
@@ -59,6 +63,8 @@ export function SettingsView({
           </p>
         ) : null}
       </Panel>
+
+      <AuditIntegrityPanel api={api} />
 
       <Panel title="Privacy and storage">
         <ul className="plain-list">

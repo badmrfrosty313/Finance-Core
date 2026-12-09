@@ -1,6 +1,13 @@
 import { vi } from "vitest";
 import type { Api } from "../lib/api";
-import type { DashboardDto, FiscalPeriodDto, MoneyDto, OrganizationDto, VarianceDto } from "../lib/types";
+import type {
+  AuditChainReport,
+  DashboardDto,
+  FiscalPeriodDto,
+  MoneyDto,
+  OrganizationDto,
+  VarianceDto,
+} from "../lib/types";
 
 // Synthetic test fixtures only.
 
@@ -120,15 +127,32 @@ export const dashboard: DashboardDto = {
   },
 };
 
+export const CHECKPOINT = `357:${"ab".repeat(32)}`;
+
+export const verifiedChain: AuditChainReport = {
+  status: "verified",
+  events: 709,
+  app: 353,
+  legacy: 356,
+  external: 0,
+  unsealed: 0,
+  recordsSealed: 352,
+  recordsOutside: 0,
+  recordsUnsealed: 0,
+  checkpoint: CHECKPOINT,
+  problem: null,
+};
+
 export function mockApi(overrides: Partial<Api> = {}): Api {
   return {
     appInfo: vi.fn().mockResolvedValue({
       version: "0.1.0",
       databasePath: "C:\\test\\financecore.sqlite3",
-      schemaVersion: 4,
-      latestSchemaVersion: 4,
-      migration: { fromVersion: 4, toVersion: 4, applied: [], backupPath: null },
+      schemaVersion: 5,
+      latestSchemaVersion: 5,
+      migration: { fromVersion: 5, toVersion: 5, applied: [], backupPath: null },
       sqliteVersion: "3.50.0",
+      auditChain: verifiedChain,
     }),
     listOrganizations: vi.fn().mockResolvedValue([organization]),
     listFiscalPeriods: vi.fn().mockResolvedValue(periods),
@@ -140,6 +164,10 @@ export function mockApi(overrides: Partial<Api> = {}): Api {
       .fn()
       .mockResolvedValue({ theme: "light", sidebar_collapsed: "false", selected_organization_id: "" }),
     updateSetting: vi.fn().mockResolvedValue(undefined),
+    verifyAuditCheckpoint: vi.fn().mockResolvedValue({
+      matches: true,
+      message: "Checkpoint confirmed: the audit history up to event #357 is unchanged.",
+    }),
     ...overrides,
   };
 }
