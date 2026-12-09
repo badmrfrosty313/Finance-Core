@@ -1160,7 +1160,8 @@ fn f8_reversals_must_mirror_a_posted_entry_once() {
     .unwrap();
     let err = conn
         .execute(
-            "UPDATE journal_entries SET status = 'posted', posted_at = 'now', posted_by = 'x' WHERE id = ?1",
+            "UPDATE journal_entries SET status = 'posted', posted_by = 'x',
+                    posted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
             params![fake],
         )
         .unwrap_err();
@@ -1184,8 +1185,8 @@ fn f9_upgrading_the_v0_1_0_database_preserves_everything() {
     assert_eq!(before.2, 2, "fixture is a v0.1.0 (schema 2) database");
 
     let (mut conn, report) = db::open_and_migrate(&path).unwrap();
-    assert_eq!((report.from_version, report.to_version), (2, 3));
-    assert_eq!(report.applied, vec![3]);
+    assert_eq!((report.from_version, report.to_version), (2, 4));
+    assert_eq!(report.applied, vec![3, 4]);
     let backup = PathBuf::from(report.backup_path.expect("backup"));
     assert!(backup.exists());
 
@@ -1319,7 +1320,7 @@ fn f9_a_failed_upgrade_changes_nothing_and_the_backup_restores() {
     let backup = PathBuf::from(backup_path.clone().expect("backup taken"));
     std::fs::copy(&backup, &path).unwrap();
     let (conn, report) = db::open_and_migrate(&path).unwrap();
-    assert_eq!(report.to_version, 3);
+    assert_eq!(report.to_version, 4);
     assert_eq!(
         hcs_full_year(&conn).summary.revenue_ytd.actual.to_string(),
         "992575.00"
@@ -1612,4 +1613,159 @@ fn isolation_holds_for_a_writer_with_foreign_keys_off() {
     ] {
         assert!(raw.execute(sql, params![id]).is_err(), "{sql}");
     }
+}
+
+// --- Final review (migration 0004) ------------------------------------------------------
+
+/// R1: adopting a second version through UPDATE OR REPLACE used to delete the
+/// adopted version via the partial unique index, orphaning its budget lines.
+#[test]
+fn r1_replace_cannot_delete_an_adopted_budget_or_a_budget_cell() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn) = file_db(dir.path());
+    let o = org(&conn, "R1");
+    let version = |name: &str| {
+        conn.execute(
+            "INSERT INTO budget_versions (organization_id, fiscal_year, name, created_at) VALUES (?1, 2026, ?2, 'now')",
+            params![o.id, name],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let adopted = version("Adopted");
+    let rival = version("Rival");
+    for (v, account) in [(adopted, o.revenue), (rival, o.revenue), (rival, o.expense)] {
+        conn.execute(
+            "INSERT INTO budget_lines (organization_id, budget_version_id, fiscal_period_id, account_id, amount_minor, currency_code)
+             VALUES (?1, ?2, ?3, ?4, 50000, 'USD')",
+            params![o.id, v, o.period, account],
+        )
+        .unwrap();
+    }
+    in_tx(&mut conn, |tx| budget::adopt(tx, o.id, adopted, "board")).unwrap();
+    drop(conn);
+
+    let raw = bare(&path);
+    let err = raw
+        .execute(
+            "UPDATE OR REPLACE budget_versions SET status = 'adopted', status_changed_by = 'x',
+                    status_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+            params![rival],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("already adopted"), "{err}");
+    // A draft line moved onto another draft line's cell is refused, not merged away.
+    let err = raw
+        .execute(
+            "UPDATE OR REPLACE budget_lines SET account_id = ?1 WHERE budget_version_id = ?2 AND account_id = ?3",
+            params![o.revenue, rival, o.expense],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("already has a line"), "{err}");
+
+    assert_eq!(scalar(&raw, "SELECT count(*) FROM budget_versions", []), 2);
+    assert_eq!(scalar(&raw, "SELECT count(*) FROM budget_lines", []), 3);
+    assert_eq!(
+        text(
+            &raw,
+            "SELECT status FROM budget_versions WHERE id = ?1",
+            params![adopted]
+        ),
+        "adopted"
+    );
+}
+
+/// R2: automatically assigned ids could pass 2^53 - 1 because the 0003 guard ran
+/// before SQLite chose the id.
+#[test]
+fn r2_automatic_ids_cannot_pass_the_javascript_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, conn) = file_db(dir.path());
+    let o = org(&conn, "R2");
+    drop(conn);
+    let raw = bare(&path);
+    let add = |id: Option<i64>, code: &str| {
+        raw.execute(
+            "INSERT INTO accounts (id, organization_id, code, name, account_type, normal_balance, is_cash)
+             VALUES (?1, ?2, ?3, 'Probe', 'expense', 'debit', 0)",
+            params![id, o.id, code],
+        )
+    };
+    add(Some(MAX_SAFE_ID - 2), "7000").unwrap();
+    add(None, "7001").unwrap(); // assigned MAX_SAFE_ID - 1
+    let err = add(None, "7002").unwrap_err(); // would be assigned MAX_SAFE_ID
+    assert!(err.to_string().contains("below 9007199254740991"), "{err}");
+    assert_eq!(
+        scalar(
+            &raw,
+            "SELECT count(*) FROM accounts WHERE id >= ?1",
+            params![MAX_SAFE_ID]
+        ),
+        0
+    );
+}
+
+/// R3: posting and status-change times feed the audit trail, so they must be the
+/// current time in FinanceCore's format, not whatever a writer supplies.
+#[test]
+fn r3_audit_timestamps_must_be_current_and_well_formed() {
+    let mut conn = migrated();
+    let o = org(&conn, "R3");
+    let e = entry(
+        &o,
+        "2026-01-15",
+        vec![
+            NewLine::new(o.cash, Side::Debit, usd(100)),
+            NewLine::new(o.revenue, Side::Credit, usd(100)),
+        ],
+    );
+    let draft = in_tx(&mut conn, |tx| ledger::create_draft(tx, o.id, &e)).unwrap();
+    let post_at = |at: &str| {
+        conn.execute(
+            "UPDATE journal_entries SET status = 'posted', posted_at = ?1, posted_by = 'x' WHERE id = ?2",
+            params![at, draft],
+        )
+    };
+    for bad in [
+        "1999-01-01T00:00:00.000Z",
+        "2026-01-15",
+        "now",
+        "2026-02-30T00:00:00.000Z",
+    ] {
+        let err = post_at(bad).unwrap_err();
+        assert!(err.to_string().contains("current UTC time"), "{bad}: {err}");
+    }
+    let backdate = |table: &str| {
+        conn.execute(
+            &format!(
+                "UPDATE {table} SET status = 'closed', status_changed_at = '2000-01-01T00:00:00.000Z',
+                        status_changed_by = 'x', status_reason = 'r' WHERE id = ?1"
+            ),
+            params![o.period],
+        )
+    };
+    assert!(backdate("fiscal_periods")
+        .unwrap_err()
+        .to_string()
+        .contains("current UTC time"));
+    // The API path uses the database clock and still works.
+    in_tx(&mut conn, |tx| ledger::post(tx, o.id, draft, "tester")).unwrap();
+    let (posted_at, occurred_at): (String, String) = conn
+        .query_row(
+            "SELECT e.posted_at, a.occurred_at FROM journal_entries e
+             JOIN audit_events a ON a.entity_type = 'journal_entry' AND a.entity_id = e.id
+             WHERE e.id = ?1",
+            params![draft],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(posted_at, occurred_at);
+    in_tx(&mut conn, |tx| {
+        periods::close(tx, o.id, o.period, "controller", "month end")
+    })
+    .unwrap();
+    in_tx(&mut conn, |tx| {
+        periods::lock(tx, o.id, o.period, "controller", "audited")
+    })
+    .unwrap();
 }

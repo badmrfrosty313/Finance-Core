@@ -9,9 +9,11 @@ A professional-grade, local-first financial intelligence platform that consolida
 | Contributor | Role |
 | --- | --- |
 | Kyle | Product owner: priorities, acceptance, releases |
-| ChatGPT | Architecture and integration |
-| Claude | Implementation |
-| Gemini | Independent review |
+| Claude | Implementation and review |
+| ChatGPT | Architecture review (withdrawn 2026-12-09) |
+| Gemini | Independent review (withdrawn 2026-12-09) |
+
+As of 2026-12-09, Claude is the only AI contributor. Because Claude both implements and reviews, every review is adversarial and test-backed: each finding gets a regression test that is shown to fail without the fix.
 
 All contributors follow [AGENTS.md](AGENTS.md).
 

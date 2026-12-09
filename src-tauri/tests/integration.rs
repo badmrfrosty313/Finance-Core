@@ -109,7 +109,8 @@ fn insert_line(
 
 fn post_sql(conn: &Connection, entry: i64) -> rusqlite::Result<usize> {
     conn.execute(
-        "UPDATE journal_entries SET status = 'posted', posted_at = 'now', posted_by = 'test' WHERE id = ?1",
+        "UPDATE journal_entries SET status = 'posted', posted_by = 'test',
+                posted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
         params![entry],
     )
 }
@@ -192,7 +193,7 @@ fn upgrading_an_existing_file_creates_a_backup_first() {
     }
     let (conn, report) = db::open_and_migrate(&path).unwrap();
     assert_eq!(report.from_version, 1);
-    assert_eq!(report.applied, vec![2, 3]);
+    assert_eq!(report.applied, vec![2, 3, 4]);
     let backup = report.backup_path.expect("backup created");
     assert!(std::path::Path::new(&backup).exists());
     assert_eq!(db::current_version(&conn).unwrap(), db::latest_version());
@@ -338,7 +339,7 @@ fn posting_requires_open_period_and_date_inside_period() {
     // be stranded in (or posted into) a closed period.
     let err = conn
         .execute(
-            "UPDATE fiscal_periods SET status = 'closed', status_changed_at = 'now',
+            "UPDATE fiscal_periods SET status = 'closed', status_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
                     status_changed_by = 'test', status_reason = 'month end' WHERE id = ?1",
             params![period],
         )

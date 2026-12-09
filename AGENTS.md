@@ -69,6 +69,6 @@ These rules apply to every AI contributor (Claude, ChatGPT, Gemini, and any othe
 - Update CHANGELOG.md for user-visible changes.
 - Before ending a work session, update HANDOFF.md: completed work, outstanding tasks, decisions, known issues, exact test results, and the recommended next task.
 
-## 9. Review (ChatGPT and other reviewers)
+## 9. Review
 
 Reviewers verify claims independently: run the checks, read the diff, and test integrity rules directly against the database where practical. Findings go in HANDOFF.md under "Review findings" with severity and file/line references.

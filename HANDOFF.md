@@ -2,8 +2,8 @@
 
 - **Date:** 2026-12-09
 - **Author:** Claude (implementation)
-- **Next reader:** ChatGPT (final review) and Kyle (product owner). Gemini is no longer a reviewer.
-- **Version:** 0.1.1. Sprint 001.1 is summarized in §11; sections 1–10 describe Sprint 001 and were updated only where Sprint 001.1 changed the facts.
+- **Next reader:** Kyle (product owner), for the merge decision. Gemini and ChatGPT have withdrawn; Claude did the final review (§12).
+- **Version:** 0.1.1. Sprint 001.1 is summarized in §11 and Claude's final review in §12; sections 1–10 describe Sprint 001 and were updated only where Sprint 001.1 changed the facts.
 - **Branch:** `sprint/001-foundation`, based on `main` at `365e65e` (Initial commit). Remote `origin` = `https://github.com/badmrfrosty313/Finance-Core.git`, unchanged.
 
 ## 1. Summary
@@ -87,7 +87,7 @@ Superseded by the Sprint 001.1 run in §11 and VALIDATION.md.
 
 ## 7. Outstanding tasks
 
-- PR #1 is open; ChatGPT final review of Sprint 001.1. Do not merge until the product owner approves.
+- PR #1 is open and has passed the final review (§12). Merging is the product owner's decision.
 - Choose a license.
 - Decide on code signing.
 - Everything in ROADMAP.md Sprint 002 onward.
@@ -146,9 +146,9 @@ Also: Dependabot (npm, cargo, GitHub Actions; weekly) and a dependency-audit wor
 
 ### Results (executed 2026-12-09)
 
-Frontend: format, lint, typecheck pass; 27 tests in 5 files pass. Rust: fmt and clippy `-D warnings` pass; 70 tests pass (26 unit, 26 regression, 18 integration). The 21 original review attacks were re-run with protections off: all blocked. `npm audit` 0, `cargo audit` 0 vulnerabilities (1 unmaintained warning). Installers built; NSIS silent install, upgrade of a v0.1.0 database, relaunch persistence, fresh database and silent uninstall all passed; MSI administrative extract passed. Full detail and caveats in VALIDATION.md.
+Results for b9d3640 (see §12 for the current figures). Frontend: format, lint, typecheck pass; 27 tests in 5 files pass. Rust: fmt and clippy `-D warnings` pass; 70 tests pass (26 unit, 26 regression, 18 integration). The 21 original review attacks were re-run with protections off: all blocked. `npm audit` 0, `cargo audit` 0 vulnerabilities (1 unmaintained warning). Installers built; NSIS silent install, upgrade of a v0.1.0 database, relaunch persistence, fresh database and silent uninstall all passed; MSI administrative extract passed. Full detail and caveats in VALIDATION.md.
 
-### Remaining limitations (for the final review)
+### Remaining limitations (as of b9d3640; current list in §12)
 
 1. **No tamper evidence.** Anyone who can open the file can drop triggers and change anything; audit events can be inserted (forged) by any writer. A hash chain or signed log is not implemented.
 2. Database and backups are not encrypted.
@@ -160,3 +160,39 @@ Frontend: format, lint, typecheck pass; 27 tests in 5 files pass. Rust: fmt and 
 8. Installers are unsigned; the per-machine MSI install was not exercised; the install test ran inside the Claude desktop app's packaged environment (see VALIDATION.md caveat).
 9. No license file has been chosen.
 10. `cargo audit` reports `chrono` as unmaintained (transitive through Tauri; no fix available upstream yet).
+
+## 12. Final review (Claude, 2026-12-09)
+
+ChatGPT withdrew from the project, so Claude did the final review of b9d3640. Because Claude also wrote the code, the review was adversarial and test-backed: 14 new attacks were run directly against the schema from a connection with `foreign_keys` and `recursive_triggers` off, the Rust command layer was read for panics, unchecked casts and input handling, and every confirmed finding got a regression test shown to fail without its fix.
+
+### Findings
+
+| # | Severity | Finding | Resolution | Test |
+| --- | --- | --- | --- | --- |
+| R1 | High | `UPDATE OR REPLACE` adopting a second budget for a year made the partial unique index delete the adopted version (no DELETE trigger fires), orphaning its budget lines and changing historical budget reports | Migration 0004 refuses adopting while another version is adopted; budget-line cell collisions are refused too | `r1_replace_cannot_delete_an_adopted_budget_or_a_budget_cell` |
+| R2 | Low | The 2^53 − 1 id ceiling was checked BEFORE INSERT, where an automatically assigned id is unknown; after an explicit id just below the ceiling, automatic ids could pass it | AFTER INSERT checks on the stored id, all 15 protected tables | `r2_automatic_ids_cannot_pass_the_javascript_limit` |
+| R3 | Medium | `posted_at` and status-change times were writer-supplied and copied into audit events unchecked (e.g. a 2026 posting dated 1999) | Must be UTC in FinanceCore's format and within five minutes of the database clock | `r3_audit_timestamps_must_be_current_and_well_formed` |
+
+Checked and found sound: the reversal mirror check (grouped sums, so duplicated lines are caught); entry-number, period, account and budget-name collisions under `UPDATE OR REPLACE`; second reversals; locked-period reopening; backup verification; command input validation (ids, limits, settings allow-list); no `unwrap`/`expect`/`panic` in non-test code except Tauri's top-level `run`; dashboard split sums (exact for negative values, because SQLite's `/` and `%` truncate toward zero consistently).
+
+Decision: ADR-018. Evidence: VALIDATION.md "Final review run".
+
+### Current results
+
+Rust 73 tests pass (26 unit, 29 regression, 18 integration); frontend 27 pass; fmt, clippy `-D warnings`, lint and typecheck pass; both attack suites fully blocked; installers rebuilt; install → upgrade v0.1.0 to schema 4 → relaunch → uninstall passed.
+
+### Remaining limitations
+
+1. **No tamper evidence.** Anyone with access to the file can drop triggers and change anything; any writer can insert a forged audit event. A hash chain or signed log needs a product decision (it is a security-architecture change).
+2. Database and backups are not encrypted.
+3. Audit times follow the machine clock.
+4. Draft deletion is audited as `system`; import batch transitions are not audited (no importer yet).
+5. Period, budget and reversal operations have Rust APIs but no UI.
+6. Line ceiling of 10^15 minor units; one currency per organization.
+7. The migration checksum detects accidental edits, not deliberate ones.
+8. Installers are unsigned; the per-machine MSI install was not exercised; install tests ran inside the Claude desktop app's packaged environment.
+9. No license file. `cargo audit` reports `chrono` as unmaintained (transitive via Tauri).
+
+### Verdict
+
+No known integrity bypass remains for a writer that uses SQLite normally (any pragmas, any conflict clause). The remaining risks need file-level access or are product limits, and all are documented above. Ready for the product owner's merge decision.

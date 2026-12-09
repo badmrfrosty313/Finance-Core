@@ -72,7 +72,7 @@ Format: context, decision, consequences. Status is Accepted unless noted. New de
 
 - **Context:** The Sprint 001 review showed that `INSERT OR REPLACE` deleted posted rows without firing DELETE triggers, and that organization isolation relied on `PRAGMA foreign_keys`, which is per connection and off by default in SQLite.
 - **Decision:** Migration 0003 adds BEFORE INSERT guards that refuse an existing primary key or natural key on every protected table (so REPLACE never reaches its delete step), same-organization triggers that duplicate the composite foreign keys, and delete guards for referenced rows. FinanceCore's own connections additionally enable `recursive_triggers`. The integrity rules hold for any writer using the SQLite library, whatever its pragmas.
-- **Consequences:** 78 triggers in total; trigger logic must stay in sync with Rust validation (both are tested, including from a connection with protections off). A person who can open the file can still drop triggers; that requires tamper evidence (not implemented; see limitations).
+- **Consequences:** 78 triggers after 0003 (98 after 0004, ADR-018); trigger logic must stay in sync with Rust validation (both are tested, including from a connection with protections off). A person who can open the file can still drop triggers; that requires tamper evidence (not implemented; see limitations).
 
 ## ADR-013 — 128-bit aggregates and a per-line ceiling
 
@@ -103,3 +103,9 @@ Format: context, decision, consequences. Status is Accepted unless noted. New de
 - **Context:** Department and fund tables omitted activity without a department or fund, so they did not add up to organization totals.
 - **Decision:** Breakdowns include an "Unassigned" row (code `null`) when it is non-zero, and `dashboard::reconcile` verifies that departments (actual and budget), funds, accounts and the monthly trend each sum exactly to the organization totals; a mismatch is returned as an `integrity` error instead of figures.
 - **Consequences:** Every breakdown reconciles by construction and by check. The frontend renders `null` codes as Unassigned.
+
+## ADR-018 — Final-review hardening (migration 0004)
+
+- **Context:** The final review of migration 0003 found three gaps. (R1) Unique-index conflicts that `REPLACE` resolves by deleting a row were guarded for primary and natural keys but not for the partial unique index on adopted budgets: `UPDATE OR REPLACE` adopting a second version deleted the adopted one and orphaned its lines. (R2) The id ceiling ran in BEFORE INSERT, where an automatically assigned id is not yet known. (R3) Posting and status-change timestamps came from the writer and were copied into the audit trail unchecked.
+- **Decision:** Migration 0004, not an edit to 0003, because 0003 may already be applied to databases and its checksum is recorded. It adds: a guard that refuses adopting a budget while another version of the same year is adopted; a guard on the budget-line cell index; AFTER INSERT id-ceiling checks on all 15 protected tables; and checks that `posted_at`, period `status_changed_at`/`locked_at` and budget `status_changed_at` are UTC timestamps in FinanceCore's format (`YYYY-MM-DDTHH:MM:SS.SSSZ`) within five minutes of the database clock.
+- **Consequences:** Every unique index on a protected table is now either covered by a guard or, where a collision would hit a posted or adopted row, refused by an earlier rule. Audit times for these events follow the machine clock; someone who changes the system clock can still choose them, which is recorded as a limitation. Writers must use the database clock (`db::now`), as the Rust APIs already did.

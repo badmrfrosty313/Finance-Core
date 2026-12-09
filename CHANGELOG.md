@@ -4,7 +4,7 @@ All notable changes are recorded here. Format based on Keep a Changelog; version
 
 ## [0.1.1] — 2026-12-09 — Sprint 001.1: Financial integrity hardening (unreleased)
 
-Resolves the ten findings of the Sprint 001 adversarial review and two further findings from the ChatGPT review. Details and evidence: HANDOFF.md §11, VALIDATION.md.
+Resolves the ten findings of the Sprint 001 adversarial review, two further findings from the ChatGPT review, and three findings from Claude's final review (migration 0004). Details and evidence: HANDOFF.md §11–§12, VALIDATION.md.
 
 ### Security / integrity
 
@@ -17,6 +17,7 @@ Resolves the ten findings of the Sprint 001 adversarial review and two further f
 - Reversals must mirror a posted entry exactly and an entry can be reversed only once.
 - Imported files, import batches and source rows are permanent; import batch status follows pending → validated → committed/rejected.
 - Strict Gregorian dates (leap years, month lengths, years 1900–9999) in Rust and in the database.
+- Migration 0004 (final review): adopting a second budget for a year can no longer delete the adopted one through `UPDATE OR REPLACE`; budget-line cell collisions are refused; automatically assigned ids are checked against the 2^53 − 1 ceiling; posting and status-change timestamps must be the current UTC time in FinanceCore's format.
 - Ids at or above 2^53 − 1 are refused by the database and by commands.
 
 ### Changed
@@ -32,7 +33,7 @@ Resolves the ten findings of the Sprint 001 adversarial review and two further f
 ### Added
 
 - `calendar`, `periods` and `budget` Rust modules.
-- Regression suite `tests/hardening.rs` (26 tests) and a committed synthetic v0.1.0 database fixture for upgrade tests.
+- Regression suite `tests/hardening.rs` (29 tests) and a committed synthetic v0.1.0 database fixture for upgrade tests.
 - Dependabot (npm, cargo, GitHub Actions) and a weekly + per-PR dependency audit workflow (`npm audit`, `cargo audit`); Dependabot security alerts enabled on the repository.
 
 ## [0.1.0] — 2026-12-09 — Sprint 001: Foundation (unreleased)

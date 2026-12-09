@@ -108,6 +108,10 @@ Imported files, import batches and source rows cannot be deleted or replaced; ba
 | A reversal mirrors a posted entry exactly; one reversal per entry | `trg_journal_entries_post_reversal_checks`, unique index |
 | Import provenance permanent | `trg_imported_files_*`, `trg_import_batches_*`, `trg_source_rows_*` |
 | Organization isolation and delete protection without `foreign_keys` | `trg_*_same_org_*`, `trg_*_delete_guard` |
+| **Migration 0004 (final review)** | |
+| Only one adopted budget per year, even through `UPDATE OR REPLACE`; budget-line cells cannot collide | `trg_budget_versions_single_adopted`, `trg_budget_lines_cell_unique` |
+| Automatically assigned ids stay below 2^53 − 1 | `trg_*_stored_id_guard` (AFTER INSERT) |
+| Posting and status-change times are the current UTC time in FinanceCore's format | `trg_journal_entries_posted_at_check`, `trg_fiscal_periods_status_time_check`, `trg_budget_versions_status_time_check` |
 
 The Rust `ledger` module checks the same rules first to give clear errors.
 
@@ -147,6 +151,7 @@ Known limitations (not yet addressed):
 
 - **The SQLite database and its backups are not encrypted.** Anyone with access to the Windows user profile can read them.
 - No user accounts, authentication, roles, or segregation of duties. The audit actor is the fixed string `local-user`.
+- Audit timestamps follow the machine clock; changing the Windows clock changes them.
 - Integrity rules and audit immutability are enforced by triggers, which a person with direct file access could drop (and then change anything). There is no cryptographic tamper evidence (e.g., hash chaining).
 - Audit events can still be **inserted** by any writer, so a forged event cannot be told from a real one.
 - Draft deletion is audited with actor `system` (a DELETE carries no actor). Import batch status changes are not audited yet (no writer exists).

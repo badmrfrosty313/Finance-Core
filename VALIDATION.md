@@ -2,6 +2,34 @@
 
 How to verify FinanceCore, and the results of the most recent verification run. Results are recorded only for commands that were actually executed.
 
+## Final review run (0.1.1 with migration 0004, 2026-12-09)
+
+Claude's final review of the Sprint 001.1 commit (b9d3640). ChatGPT withdrew from the project, so this is the last review before the product owner's decision. Every command was executed.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Final-review attacks | 14 new SQL attacks (`UPDATE/INSERT OR REPLACE` against every unique index, automatic ids at 2^53, backdated timestamps, duplicated reversal lines, locked-period reopen), with `foreign_keys` and `recursive_triggers` **off** | Against 0003: 3 real bypasses (R1–R3, below). After 0004: all blocked. One further "bypass" was a mistake in the probe (closing an empty period, which is allowed) |
+| Original review attacks | the 21 Sprint 001 attacks, same conditions | 21 of 21 blocked |
+| New regression tests | `r1_…`, `r2_…`, `r3_…` in `tests/hardening.rs` | Shown to **fail** with migration 0004 removed and to pass with it |
+| Frontend | `npm run check` (format, lint, typecheck, tests, clippy, Rust tests) | Pass — 27 frontend tests in 5 files |
+| Rust tests | `cargo test --locked` | Pass — 26 unit + 29 regression + 18 integration = 73 |
+| Rust lint | `cargo clippy --all-targets -- -D warnings`, `cargo fmt` | Pass |
+| Installers | `npm run app:build` | Pass — MSI 2.36 MiB, NSIS 1.77 MiB |
+| Install, upgrade, relaunch, uninstall | NSIS `/S`; two launches on a copy of the v0.1.0 fixture; `uninstall.exe /S` | Pass — install exit 0; schema 2 → 4 in one transaction (`applied [3, 4]`) with one verified backup; 98 triggers; 350 posted entries; 357 audit events (356 + one `database.migrated`); `integrity_check` ok; second launch changed nothing; uninstall exit 0 and executable removed |
+| CI on b9d3640 | GitHub Actions (CI and dependency audit) | Pass — Frontend, Backend, npm audit, cargo audit |
+
+The Sprint 001.1 run below is kept as the record for b9d3640; its test counts predate migration 0004.
+
+### Regression tests for the final-review findings
+
+| Finding | Test |
+| --- | --- |
+| R1 REPLACE deleted the adopted budget via the partial unique index | `r1_replace_cannot_delete_an_adopted_budget_or_a_budget_cell` |
+| R2 automatic ids could pass 2^53 − 1 | `r2_automatic_ids_cannot_pass_the_javascript_limit` |
+| R3 audit timestamps were writer-supplied and unchecked | `r3_audit_timestamps_must_be_current_and_well_formed` |
+
+Two existing tests posted with the placeholder timestamp `'now'`. They now use the database clock, so they fail for the reason they test (unbalanced entry, closed period, immutability) and not for a bad timestamp. No assertion was removed or relaxed.
+
 ## Sprint 001.1 run (0.1.1, 2026-12-09)
 
 Same environment as below. All commands were executed; results are as recorded.
