@@ -1,0 +1,45 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+src-tauri/target/
+src-tauri/gen/schemas/
+*.tsbuildinfo
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+
+# Financial data must never enter Git. FinanceCore stores its database in the
+# OS application-data directory; these patterns catch accidental copies.
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.bak
+/data/
+/imports/
+/exports/
+*.xlsx
+*.xls
+*.qbo
+*.ofx
+# CSVs are blocked except synthetic fixtures under an explicit fixtures folder.
+*.csv
+!**/fixtures/**/*.csv
+# The one database allowed in Git: the synthetic v0.1.0 upgrade fixture
+# (see src-tauri/tests/fixtures/README.md). Its WAL/SHM files stay blocked.
+!src-tauri/tests/fixtures/v0.1.0-demo.sqlite3
+
+# Editors and OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log

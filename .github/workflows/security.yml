@@ -1,0 +1,43 @@
+name: Dependency audit
+
+# Known-vulnerability scans for both dependency trees. Runs on every pull
+# request, weekly (to catch advisories published after a merge), and on demand.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm-audit:
+    name: npm audit
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      # Fails on any known vulnerability with severity moderate or higher.
+      - run: npm audit --audit-level=moderate
+
+  cargo-audit:
+    name: cargo audit (RustSec)
+    # The audit reads only Cargo.lock, so the result does not depend on the OS.
+    # Linux: the Windows image stopped shipping the unzip the installer needs
+    # (CI on 1f47220 failed before the audit ran).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Fails on any vulnerability advisory; "unmaintained" notices are reported
+      # as warnings (see HANDOFF.md for the current list).
+      - run: cargo audit --file src-tauri/Cargo.lock

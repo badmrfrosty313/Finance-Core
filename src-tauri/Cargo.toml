@@ -1,0 +1,36 @@
+[package]
+name = "financecore"
+version = "0.1.1"
+description = "FinanceCore — local-first financial intelligence desktop application"
+authors = ["FinanceCore contributors"]
+edition = "2021"
+rust-version = "1.85"
+license = "UNLICENSED"
+publish = false
+
+[lib]
+# The `_lib` suffix avoids a name clash with the binary on Windows.
+name = "financecore_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.0", features = [] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rust_decimal = "1.43.0"
+thiserror = "2.0.21"
+sha2 = "0.11.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

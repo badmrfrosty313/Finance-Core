@@ -1,0 +1,105 @@
+/* FinanceCore design tokens. Components use only these variables for color,
+   type, spacing, and radius, so themes change in one place. */
+
+:root {
+  /* Typography */
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 20px;
+  --text-kpi: 22px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Spacing (4px grid) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Shape */
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --border-width: 1px;
+
+  /* Layout */
+  --sidebar-width: 224px;
+  --sidebar-width-collapsed: 52px;
+  --topbar-height: 52px;
+  --row-height: 30px;
+  --row-height-compact: 26px;
+
+  /* Light theme */
+  --color-bg: #f4f5f7;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f8f9fb;
+  --color-sidebar: #17212f;
+  --color-sidebar-text: #c3cbd6;
+  --color-sidebar-text-strong: #ffffff;
+  --color-sidebar-active: #24344a;
+  --color-border: #dde1e7;
+  --color-border-strong: #c5ccd6;
+  --color-text: #1c2430;
+  --color-text-muted: #5b6676;
+  --color-text-subtle: #7a8596;
+  --color-accent: #1f5fa8;
+  --color-accent-hover: #194f8c;
+  --color-accent-text: #ffffff;
+  --color-focus: #2e7bd6;
+  --color-positive: #1d6b3a;
+  --color-positive-bg: #e6f2ea;
+  --color-negative: #a8291f;
+  --color-negative-bg: #f9e7e5;
+  --color-warning: #7a5200;
+  --color-warning-bg: #fbf1da;
+  --color-info: #1f4f86;
+  --color-info-bg: #e7eef7;
+  --color-row-hover: #f2f5f9;
+  --color-row-selected: #eaf1fa;
+  --color-bar-revenue: #3f74b5;
+  --color-bar-expense: #9aa6b6;
+  --shadow-panel: 0 1px 2px rgb(16 24 40 / 5%);
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg: #0f141b;
+  --color-surface: #161d26;
+  --color-surface-muted: #1b232e;
+  --color-sidebar: #0b1016;
+  --color-sidebar-text: #a7b1bf;
+  --color-sidebar-text-strong: #ffffff;
+  --color-sidebar-active: #1d2836;
+  --color-border: #263140;
+  --color-border-strong: #344255;
+  --color-text: #e3e8ef;
+  --color-text-muted: #a2adbb;
+  --color-text-subtle: #808c9c;
+  --color-accent: #5b9be0;
+  --color-accent-hover: #74abe6;
+  --color-accent-text: #0b1016;
+  --color-focus: #74abe6;
+  --color-positive: #6cc58c;
+  --color-positive-bg: #15301f;
+  --color-negative: #f08a80;
+  --color-negative-bg: #3a1b18;
+  --color-warning: #e6c06a;
+  --color-warning-bg: #33290f;
+  --color-info: #8dbbec;
+  --color-info-bg: #172a40;
+  --color-row-hover: #1c2531;
+  --color-row-selected: #1c2c40;
+  --color-bar-revenue: #5b9be0;
+  --color-bar-expense: #6b7889;
+  --shadow-panel: none;
+
+  color-scheme: dark;
+}

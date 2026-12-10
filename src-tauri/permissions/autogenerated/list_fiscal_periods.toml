@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-fiscal-periods"
+description = "Enables the list_fiscal_periods command without any pre-configured scope."
+commands.allow = ["list_fiscal_periods"]
+
+[[permission]]
+identifier = "deny-list-fiscal-periods"
+description = "Denies the list_fiscal_periods command without any pre-configured scope."
+commands.deny = ["list_fiscal_periods"]
